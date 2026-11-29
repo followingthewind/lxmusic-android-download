@@ -4,7 +4,7 @@ lx魔改版，闲的没事让ai帮忙给落雪音乐移动版加了下载歌曲�
 1.下载功能及下载音质选择
 2.下载歌曲的歌词及封面嵌入
 ### 计划实现的功能
-1.移植桌面端的均衡器及音效及变速及变音高(目前准备借用[Pr#1175]([https://pages.github.com/](https://github.com/lyswhut/lx-music-mobile/pull/1175))的代码，致谢[Little100](https://github.com/Little100))
+1.移植桌面端的均衡器及音效及变速及变音高(目前准备借用[Pr#1175](https://github.com/lyswhut/lx-music-mobile/pull/1175)的代码，致谢[Little100](https://github.com/Little100))
 2.收藏机制优化(做成类似喜欢列表样式的)
 3.添加每日推荐(有点困难但先列上吧)
 ### 计划采纳的建议
