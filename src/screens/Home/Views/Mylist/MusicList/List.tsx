@@ -1,0 +1,369 @@
+import { playList } from '@/core/player/player'
+import { useMemo, useRef, useState, useEffect, forwardRef, useImperativeHandle } from 'react'
+import { FlatList, type NativeScrollEvent, type NativeSyntheticEvent, type FlatListProps } from 'react-native'
+
+import listState from '@/store/list/state'
+import playerState from '@/store/player/state'
+import { getListPosition, getListPrevSelectId, saveListPosition } from '@/utils/data'
+// import { useMusicList } from '@/store/list/hook'
+import { getListMusics, setActiveList } from '@/core/list'
+import ListItem, { ITEM_HEIGHT } from './ListItem'
+import { createStyle, getRowInfo } from '@/utils/tools'
+import { usePlayInfo, usePlayMusicInfo } from '@/store/player/hook'
+import type { Position } from './ListMenu'
+import type { SelectMode } from './MultipleModeBar'
+import { useActiveListId } from '@/store/list/hook'
+import { useSettingValue } from '@/store/setting/hook'
+import { supplementQuality } from '@/core/music/qualitySupplement'
+
+type FlatListType = FlatListProps<LX.Music.MusicInfo>
+
+export interface ListProps {
+  onShowMenu: (musicInfo: LX.Music.MusicInfo, index: number, position: Position) => void
+  onMuiltSelectMode: () => void
+  onSelectAll: (isAll: boolean) => void
+}
+export interface ListType {
+  setIsMultiSelectMode: (isMultiSelectMode: boolean) => void
+  setSelectMode: (mode: SelectMode) => void
+  selectAll: (isAll: boolean) => void
+  getSelectedList: () => LX.List.ListMusics
+  scrollToInfo: (info: LX.Music.MusicInfo) => void
+  scrollToTop: () => void
+}
+
+const usePlayIndex = () => {
+  const activeListId = useActiveListId()
+  const playMusicInfo = usePlayMusicInfo()
+  const playInfo = usePlayInfo()
+
+  const playIndex = useMemo(() => {
+    return playMusicInfo.listId == activeListId ? playInfo.playIndex : -1
+  }, [activeListId, playInfo.playIndex, playMusicInfo.listId])
+
+  return playIndex
+}
+
+
+const List = forwardRef<ListType, ListProps>(({ onShowMenu, onMuiltSelectMode, onSelectAll }, ref) => {
+  // const t = useI18n()
+  const flatListRef = useRef<FlatList>(null)
+  const [currentList, setList] = useState<LX.List.ListMusics>([])
+  const [isLoading, setIsLoading] = useState(true)
+  const listFirstScrollRef = useRef(false)
+  const isMultiSelectModeRef = useRef(false)
+  const selectModeRef = useRef<SelectMode>('single')
+  const prevSelectIndexRef = useRef(-1)
+  const [selectedList, setSelectedList] = useState<LX.List.ListMusics>([])
+  const selectedListRef = useRef<LX.List.ListMusics>([])
+  const currentListIdRef = useRef('')
+  const waitJumpListPositionRef = useRef(false)
+  const rowInfo = useRef(getRowInfo())
+  const isShowAlbumName = useSettingValue('list.isShowAlbumName')
+  const isShowInterval = useSettingValue('list.isShowInterval')
+  const mountedRef = useRef(false)
+  const loadVersionRef = useRef(0)
+  const updatingRef = useRef(true)
+  const renderVersion = loadVersionRef.current
+  const isRenderedListCurrent = () => mountedRef.current && !updatingRef.current && renderVersion == loadVersionRef.current
+  // console.log('render music list')
+
+  useImperativeHandle(ref, () => ({
+    setIsMultiSelectMode(isMultiSelectMode) {
+      isMultiSelectModeRef.current = isMultiSelectMode
+      if (!isMultiSelectMode) {
+        prevSelectIndexRef.current = -1
+        handleUpdateSelectedList([])
+      }
+    },
+    setSelectMode(mode) {
+      selectModeRef.current = mode
+    },
+    selectAll(isAll) {
+      let list: LX.List.ListMusics
+      if (isAll) {
+        list = [...currentList]
+      } else {
+        list = []
+      }
+      selectedListRef.current = list
+      setSelectedList(list)
+    },
+    getSelectedList() {
+      return selectedListRef.current
+    },
+    scrollToInfo(info) {
+      if (!isRenderedListCurrent()) return
+      const index = currentList.findIndex(m => m.id == info.id)
+      if (index < 0) return
+      flatListRef.current?.scrollToIndex({ index: Math.floor(index / (rowInfo.current.rowNum ?? 1)), viewPosition: 0.3, animated: true })
+    },
+    scrollToTop() {
+      if (!isRenderedListCurrent()) return
+      flatListRef.current?.scrollToOffset({
+        offset: 0,
+        animated: true,
+      })
+    },
+  }))
+
+  useEffect(() => {
+    mountedRef.current = true
+    loadVersionRef.current++
+    let restorePosition = false
+    let positionPromise = Promise.resolve(0)
+    const loadList = (id: string, switching: boolean) => {
+      const version = ++loadVersionRef.current
+      const isCurrent = () => mountedRef.current && loadVersionRef.current == version
+      updatingRef.current = true
+      setIsLoading(true)
+      listFirstScrollRef.current = false
+      if (switching) {
+        currentListIdRef.current = id
+        restorePosition = true
+        positionPromise = getListPosition(id).catch((err: unknown) => {
+          console.log('mylist position failed', err)
+          return 0
+        })
+        selectedListRef.current = []
+        setSelectedList([])
+        setList([])
+      }
+      void (async() => {
+        try {
+          const [list, position] = await Promise.all([getListMusics(id), positionPromise])
+          if (!isCurrent()) return
+          // 等待所有来源的完整批次；单个来源失败也要等待其他来源结束。
+          await Promise.all((['wy', 'tx', 'kg'] as const).map(async(source) => {
+            const songs = list.filter((song): song is LX.Music.MusicInfoOnline => song.source === source)
+            if (!songs.length) return
+            try {
+              await supplementQuality(songs, source, isCurrent)
+            } catch (err) {
+              console.log('mylist quality failed', source, err)
+            }
+          }))
+          if (!isCurrent()) return
+          requestAnimationFrame(() => {
+            if (!isCurrent()) return
+            selectedListRef.current = []
+            prevSelectIndexRef.current = -1
+            setSelectedList([])
+            setList([...list])
+            setIsLoading(false)
+            requestAnimationFrame(() => {
+              if (!isCurrent()) return
+              updatingRef.current = false
+              const shouldRestore = restorePosition
+              restorePosition = false
+              if (waitJumpListPositionRef.current) {
+                waitJumpListPositionRef.current = false
+                if (playerState.playMusicInfo.listId == id && playerState.playInfo.playIndex > -1) {
+                  try {
+                    listFirstScrollRef.current = true
+                    flatListRef.current?.scrollToIndex({ index: Math.floor(playerState.playInfo.playIndex / (rowInfo.current.rowNum ?? 1)), viewPosition: 0.3, animated: false })
+                    return
+                  } catch {}
+                }
+              }
+              if (shouldRestore) {
+                listFirstScrollRef.current = true
+                flatListRef.current?.scrollToOffset({ offset: position, animated: false })
+              }
+            })
+          })
+        } catch (err) {
+          if (!isCurrent()) return
+          updatingRef.current = false
+          setIsLoading(false)
+          console.log('mylist load failed', err)
+        }
+      })()
+    }
+    const updateList = (id: string) => {
+      if (!mountedRef.current || currentListIdRef.current == id) return
+      loadList(id, true)
+    }
+    const handleChange = (ids: string[]) => {
+      if (!mountedRef.current || !ids.includes(listState.activeListId)) return
+      const id = listState.activeListId
+      loadList(id, currentListIdRef.current != id)
+    }
+
+    const handleJumpPosition = () => {
+      const version = loadVersionRef.current
+      requestAnimationFrame(() => {
+        if (!mountedRef.current || version != loadVersionRef.current) return
+        const listId = playerState.playMusicInfo.listId
+        if (!listId) return
+        if (listId != listState.activeListId) {
+          waitJumpListPositionRef.current = true
+          setActiveList(listId)
+        } else if (playerState.playInfo.playIndex > -1) {
+          if (updatingRef.current) waitJumpListPositionRef.current = true
+          else {
+            try {
+              flatListRef.current?.scrollToIndex({ index: Math.floor(playerState.playInfo.playIndex / (rowInfo.current.rowNum ?? 1)), viewPosition: 0.3, animated: true })
+            } catch {}
+          }
+        }
+      })
+    }
+    const initialVersion = loadVersionRef.current
+    const loadPreviousList = () => {
+      void getListPrevSelectId().then((id) => {
+        if (!mountedRef.current || initialVersion != loadVersionRef.current) return
+        updateList(id)
+      }).catch((err: unknown) => { console.log('mylist previous list failed', err) })
+    }
+    if (global.lx.jumpMyListPosition) {
+      global.lx.jumpMyListPosition = false
+      if (playerState.playMusicInfo.listId) {
+        waitJumpListPositionRef.current = true
+        updateList(playerState.playMusicInfo.listId)
+      } else loadPreviousList()
+    } else loadPreviousList()
+
+    global.state_event.on('mylistToggled', updateList)
+    global.app_event.on('myListMusicUpdate', handleChange)
+    global.app_event.on('jumpListPosition', handleJumpPosition)
+
+    return () => {
+      mountedRef.current = false
+      global.state_event.off('mylistToggled', updateList)
+      global.app_event.off('myListMusicUpdate', handleChange)
+      global.app_event.off('jumpListPosition', handleJumpPosition)
+    }
+  }, [])
+
+  const activeIndex = usePlayIndex()
+  const handlePlay = (index: number) => {
+    void playList(listState.activeListId, index)
+  }
+
+  const handleUpdateSelectedList = (newList: LX.List.ListMusics) => {
+    if (selectedListRef.current.length && newList.length == currentList.length) onSelectAll(true)
+    else if (selectedListRef.current.length == currentList.length) onSelectAll(false)
+    selectedListRef.current = newList
+    setSelectedList(newList)
+  }
+  const handleSelect = (item: LX.Music.MusicInfo, pressIndex: number) => {
+    let newList: LX.List.ListMusics
+    if (selectModeRef.current == 'single') {
+      prevSelectIndexRef.current = pressIndex
+      const index = selectedListRef.current.indexOf(item)
+      if (index < 0) {
+        newList = [...selectedListRef.current, item]
+      } else {
+        newList = [...selectedListRef.current]
+        newList.splice(index, 1)
+      }
+    } else {
+      if (selectedListRef.current.length) {
+        const prevIndex = prevSelectIndexRef.current
+        const currentIndex = pressIndex
+        if (prevIndex == currentIndex) {
+          newList = []
+        } else if (currentIndex > prevIndex) {
+          newList = currentList.slice(prevIndex, currentIndex + 1)
+        } else {
+          newList = currentList.slice(currentIndex, prevIndex + 1)
+          newList.reverse()
+        }
+      } else {
+        newList = [item]
+        prevSelectIndexRef.current = pressIndex
+      }
+    }
+
+    handleUpdateSelectedList(newList)
+  }
+
+  const handlePress = (item: LX.Music.MusicInfo, index: number) => {
+    // console.log(global.lx.homePagerIdle)
+    requestAnimationFrame(() => {
+      // console.log(global.lx.homePagerIdle)
+      if (!isRenderedListCurrent() || !global.lx.homePagerIdle) return
+      if (isMultiSelectModeRef.current) {
+        handleSelect(item, index)
+      } else {
+        handlePlay(index)
+      }
+    })
+  }
+
+  const handleLongPress = (item: LX.Music.MusicInfo, index: number) => {
+    if (!isRenderedListCurrent() || isMultiSelectModeRef.current) return
+    prevSelectIndexRef.current = index
+    handleUpdateSelectedList([item])
+    onMuiltSelectMode()
+  }
+
+  const handleScroll = ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!isRenderedListCurrent()) return
+    if (listFirstScrollRef.current) {
+      listFirstScrollRef.current = false
+      return
+    }
+    void saveListPosition(currentListIdRef.current, nativeEvent.contentOffset.y)
+  }
+
+
+  const renderItem: FlatListType['renderItem'] = ({ item, index }) => (
+    <ListItem
+      item={item}
+      index={index}
+      activeIndex={activeIndex}
+      onPress={handlePress}
+      onLongPress={handleLongPress}
+      onShowMenu={onShowMenu}
+      selectedList={selectedList}
+      rowInfo={rowInfo.current}
+      isShowAlbumName={isShowAlbumName}
+      isShowInterval={isShowInterval}
+    />
+  )
+  const getkey: FlatListType['keyExtractor'] = item => item.id
+  const getItemLayout: FlatListType['getItemLayout'] = (data, index) => {
+    return { length: ITEM_HEIGHT, offset: ITEM_HEIGHT * index, index }
+  }
+
+  return (
+    <FlatList
+      ref={flatListRef}
+      onScroll={handleScroll}
+      style={[styles.list, isLoading ? styles.loadingList : null]}
+      pointerEvents={isLoading ? 'none' : 'auto'}
+      accessibilityElementsHidden={isLoading}
+      importantForAccessibility={isLoading ? 'no-hide-descendants' : 'auto'}
+      data={currentList}
+      maxToRenderPerBatch={4}
+      numColumns={rowInfo.current.rowNum}
+      horizontal={false}
+      // updateCellsBatchingPeriod={80}
+      windowSize={8}
+      removeClippedSubviews={true}
+      initialNumToRender={12}
+      renderItem={renderItem}
+      keyExtractor={getkey}
+      extraData={activeIndex}
+      getItemLayout={getItemLayout}
+    />
+  )
+})
+
+const styles = createStyle({
+  container: {
+    flex: 1,
+  },
+  // 更新期间保留列表布局/滚动位置，但不让旧行收到的新标签提前可见。
+  loadingList: {
+    opacity: 0,
+  },
+  list: {
+    flexGrow: 1,
+    flexShrink: 1,
+  },
+})
+
+export default List
