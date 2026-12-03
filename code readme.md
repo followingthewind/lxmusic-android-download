@@ -1,6 +1,10 @@
 # LX Music Android Download
 
-基于 [lyswhut/lx-music-mobile](https://github.com/lyswhut/lx-music-mobile) v1.9.4 的定制源码，版本保持 `1.9.4 / versionCode 81`。当前上传内容对应 **hq-fix10**。
+基于 [lyswhut/lx-music-mobile](https://github.com/lyswhut/lx-music-mobile) v1.9.4 的定制源码，版本保持 `1.9.4 / versionCode 81`。当前上传内容对应 **hq-fix14**，基于仓库 main@230cc400 还原后逐项修复。版本号保持不变，本次不包含每日推荐。
+
+新增：下载基础歌名/歌手/专辑独立写入、网易与QQ详情元信息补全，原生独占下载文件与严格标签替换，播放器旧请求与seek竞态保护，存储分片安全提交/回收，音质共享队列和列表/导航清理修复。42组关联离线回归、类型及目标规范检查通过；新包572个源码模块已与sourcemap核对，尚未真机验证。详见 `NEW_VERSION_ISSUES_RECHECK.md`、`CURRENT_REPAIR_AUDIT.md` 和 `METADATA_REAPPLY.md`。
+
+对应APK：`lx-music-mobile-v1.9.4-hq-fix14-universal.apk`，41,783,292 字节，MD5 `b991b4a8cb59a1b96e9133aaed569e19`。本次只提交源码，不上传APK或创建Release。
 
 ## 功能
 

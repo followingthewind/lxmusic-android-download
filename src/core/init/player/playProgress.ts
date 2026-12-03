@@ -25,21 +25,30 @@ export default () => {
   let updateTimeout: number | null = null
 
   let isScreenOn = true
+  let progressEpoch = 0
+  const pendingSeeks = new Set<number>()
+  let seekSerial = 0
 
   const getCurrentTime = () => {
-    let id = playerState.musicInfo.id
+    if (pendingSeeks.size) return
+    const epoch = progressEpoch
+    const info = playerState.playMusicInfo.musicInfo
     void getPosition().then(position => {
-      if (!position || id != playerState.musicInfo.id) return
+      if (epoch !== progressEpoch || info !== playerState.playMusicInfo.musicInfo || !Number.isFinite(position) || position < 0) return
       setNowPlayTime(position)
       if (!playerState.isPlay) return
 
       if (settingState.setting['player.isSavePlayTime'] && !playerState.playMusicInfo.isTempPlay && isScreenOn) {
         delaySavePlayInfo()
       }
-    })
+    }).catch(error => { console.log(error) })
   }
   const getMaxTime = async() => {
-    setMaxplayTime(await getDuration())
+    const epoch = progressEpoch
+    const info = playerState.playMusicInfo.musicInfo
+    const duration = await getDuration()
+    if (epoch !== progressEpoch || info !== playerState.playMusicInfo.musicInfo || !Number.isFinite(duration) || duration < 0) return
+    setMaxplayTime(duration)
 
     if (playerState.playMusicInfo.musicInfo && 'source' in playerState.playMusicInfo.musicInfo && !playerState.playMusicInfo.musicInfo.interval) {
       // console.log(formatPlayTime2(playProgress.maxPlayTime))
@@ -57,12 +66,12 @@ export default () => {
   }
 
   const clearUpdateTimeout = () => {
-    if (!updateTimeout) return
+    if (updateTimeout == null) return
     BackgroundTimer.clearInterval(updateTimeout)
     updateTimeout = null
   }
   const startUpdateTimeout = () => {
-    if (!isScreenOn) return
+    if (!isScreenOn || !playerState.isPlay) return
     clearUpdateTimeout()
     updateTimeout = BackgroundTimer.setInterval(() => {
       getCurrentTime()
@@ -71,24 +80,34 @@ export default () => {
   }
 
   const setProgress = (time: number, maxTime?: number) => {
-    if (!playerState.musicInfo.id) return
+    if (!playerState.musicInfo.id || !Number.isFinite(time) || time < 0) return
     // console.log('setProgress', time, maxTime)
     setNowPlayTime(time)
-    void setCurrentTime(time)
+    progressEpoch++
+    const token = ++seekSerial
+    const info = playerState.playMusicInfo.musicInfo
+    pendingSeeks.add(token)
+    void Promise.resolve().then(async() => {
+      if (!pendingSeeks.has(token) || info !== playerState.playMusicInfo.musicInfo) return
+      await setCurrentTime(time)
+    }).catch(error => { console.log(error) }).finally(() => {
+      if (pendingSeeks.delete(token)) progressEpoch++
+    })
 
-    if (maxTime != null) setMaxplayTime(maxTime)
+    if (maxTime != null && Number.isFinite(maxTime) && maxTime >= 0) setMaxplayTime(maxTime)
 
     // if (!isPlay) audio.play()
   }
 
 
   const handlePlay = () => {
-    void getMaxTime()
+    void getMaxTime().catch(error => { console.log(error) })
     // prevProgressStatus = 'normal'
     // handleSetTaskBarState(playProgress.progress, prevProgressStatus)
     startUpdateTimeout()
   }
   const handlePause = () => {
+    progressEpoch++
     // prevProgressStatus = 'paused'
     // handleSetTaskBarState(playProgress.progress, prevProgressStatus)
     // clearBufferTimeout()
@@ -96,6 +115,8 @@ export default () => {
   }
 
   const handleStop = () => {
+    pendingSeeks.clear()
+    progressEpoch++
     clearUpdateTimeout()
     setNowPlayTime(0)
     setMaxplayTime(0)
@@ -104,6 +125,7 @@ export default () => {
   }
 
   const handleError = () => {
+    progressEpoch++
     // if (!restorePlayTime) restorePlayTime = getCurrentTime() // 记录出错的播放时间
     // console.log('handleError')
     // prevProgressStatus = 'error'
@@ -113,6 +135,7 @@ export default () => {
 
 
   const handleSetPlayInfo = () => {
+    pendingSeeks.clear()
     // restorePlayTime = playProgress.nowPlayTime
     // void setCurrentTime(playerState.progress.nowPlayTime)
     // setMaxplayTime(playProgress.maxPlayTime)

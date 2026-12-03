@@ -1,4 +1,5 @@
 import RNFS from 'react-native-fs'
+import { NativeModules } from 'react-native'
 
 import { storageDataPrefix } from '@/config/constant'
 import settingState from '@/store/setting/state'
@@ -11,6 +12,7 @@ import { filterFileName } from '@/utils/common'
 import { formatMusicName, toast, requestStoragePermission, checkStoragePermissions } from '@/utils/tools'
 import { existsFile, mkdir, unlink, writeFile } from '@/utils/fs'
 import { embedTags, isEmbedSupported } from './tags'
+import { getDownloadMetadata } from './metadata'
 import { buildEmbeddedLyric } from './embedLyric'
 import { createSerialQueue } from './serialQueue'
 
@@ -27,11 +29,40 @@ let storagePermissionGranted = false
 let permissionChecked = false
 
 const runningJobs = new Map<string, number>()
+interface DownloadAttempt { canceled: boolean, cancel: () => void, canceledUrl: Promise<undefined>, done: Promise<void>, finish: () => void }
+const attempts = new Map<string, DownloadAttempt>()
+const removalVersions = new Map<string, number>()
 // 文件后处理（歌词落盘、封面/歌词嵌入）独立串行，最多同时处理一个文件。
 const enqueueEmbedding = createSerialQueue()
 const enqueueAdding = createSerialQueue()
 const finalizingJobs = new Map<string, Promise<void>>()
 const deletingIds = new Set<string>()
+interface Removal { phase: 'open' | 'closed', task: LX.Download.ListItem | undefined, deleteFile: boolean, done: Promise<void> }
+const removals = new Map<string, Removal>()
+// Only paths actually opened by this task belong to it. Allocated display paths
+// are not evidence of ownership (a different process may create them later).
+const ownedFiles = new WeakMap<LX.Download.ListItem, Set<string>>()
+const fileRecord = (task: LX.Download.ListItem) => task.metadata as LX.Download.ListItem['metadata'] & { ownedDownloadFiles?: string[] }
+const ownFile = (task: LX.Download.ListItem, path: string) => {
+  let files = ownedFiles.get(task)
+  if (!files) ownedFiles.set(task, files = new Set())
+  files.add(path)
+  fileRecord(task).ownedDownloadFiles = [...files]
+}
+const deleteOwnedFiles = async(task: LX.Download.ListItem) => {
+  const files = ownedFiles.get(task)
+  if (!files) return
+  for (const path of files) {
+    try { await unlink(path) } catch (err) {
+      // Missing files are already deleted; permission/IO errors must reach callers.
+      if (await existsFile(path)) throw err
+    }
+    // Native unlink may resolve false instead of rejecting on a failed delete.
+    if (await existsFile(path)) throw new Error(`download file deletion failed: ${path}`)
+    files.delete(path)
+    fileRecord(task).ownedDownloadFiles = [...files]
+  }
+}
 const saveThrottleDelay = 800
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -77,7 +108,7 @@ export const getFallbackSavePath = () => {
 
 export const getSavePath = () => {
   const custom = settingState.setting['download.path']
-  if (custom && custom.trim()) return custom.trim()
+  if (custom?.trim()) return custom.trim()
   return getDefaultSavePath()
 }
 
@@ -100,20 +131,22 @@ export const checkStoragePermissionSilently = async() => {
  * 首次调用时向系统申请；被拒则保持回退到私有目录，并提示用户
  * @returns 是否可写入公共 Music 目录
  */
-export const ensureStoragePermission = async() => {
+let permissionRequest: Promise<boolean> | null = null
+export const ensureStoragePermission = async(): Promise<boolean> => {
+  if (permissionRequest) return permissionRequest
   if (permissionChecked) return storagePermissionGranted
-  // 先静默查一次，已授权就不打扰用户
-  if (await checkStoragePermissionSilently()) {
+  permissionRequest = (async() => {
+    const granted = await checkStoragePermissionSilently()
+    const result = granted || await requestStoragePermission()
+    storagePermissionGranted = result === true
     permissionChecked = true
-    return true
-  }
-  permissionChecked = true
-  const result = await requestStoragePermission()
-  storagePermissionGranted = result === true
-  if (!storagePermissionGranted) {
-    toast(global.i18n.t('download_tip_permission_denied'))
-  }
-  return storagePermissionGranted
+    if (!storagePermissionGranted) toast(global.i18n.t('download_tip_permission_denied'))
+    return storagePermissionGranted
+  })()
+  const activeRequest = permissionRequest
+  const clear = () => { if (permissionRequest === activeRequest) permissionRequest = null }
+  void activeRequest.then(clear, clear)
+  return activeRequest
 }
 
 /**
@@ -133,13 +166,13 @@ const ensureDir = async(dir: string) => {
   }
 }
 
-const STATUS_TEXT: Record<LX.Download.DownloadTaskStatus, string> = {
+const STATUS_TEXT = {
   run: 'download_status_run',
   waiting: 'download_status_waiting',
   pause: 'download_status_pause',
   error: 'download_status_error',
   completed: 'download_status_completed',
-}
+} as const
 
 const saveListThrottle = () => {
   if (saveTimer) return
@@ -162,14 +195,16 @@ const saveListNow = () => {
 }
 
 const setStatus = (task: LX.Download.ListItem, status: LX.Download.DownloadTaskStatus, statusText?: string) => {
+  if (getTask(task.id) !== task) return
   task.status = status
-  task.statusText = statusText ?? global.i18n.t(STATUS_TEXT[status] as any)
+  task.statusText = statusText ?? global.i18n.t(STATUS_TEXT[status])
   downloadAction.updateTask(task)
   saveListThrottle()
 }
 
 const progressUpdateTime = new Map<string, number>()
 const setProgress = (task: LX.Download.ListItem, progress: LX.Download.ProgressInfo) => {
+  if (getTask(task.id) !== task) return
   task.progress = progress.progress
   task.speed = progress.speed
   task.downloaded = progress.downloaded
@@ -187,7 +222,7 @@ export const createTasks = (
   musicInfos: LX.Music.MusicInfoOnline[],
   quality: LX.Quality,
   isBatch = false,
-  strategy: LX.BatchQualityFallback = 'higher'
+  strategy: LX.BatchQualityFallback = 'higher',
 ): LX.Download.ListItem[] => {
   const fileNameFormat = settingState.setting['download.fileName']
   const tasks: LX.Download.ListItem[] = []
@@ -245,6 +280,10 @@ const downloadLyric = async(task: LX.Download.ListItem) => {
     })
     if (!lyricInfo.lyric) return
     const lrcPath = task.metadata.filePath.substring(0, task.metadata.filePath.lastIndexOf('.')) + '.lrc'
+    const reserve = NativeModules.UtilsModule?.reserveDownloadFile as ((path: string) => Promise<boolean>) | undefined
+    if (!reserve) throw new Error('Native exclusive lyric reservation unavailable')
+    if (!await reserve(lrcPath)) return
+    ownFile(task, lrcPath)
     await writeFile(lrcPath, lyricInfo.lyric, 'utf8')
   } catch (err) {
     console.log('save lyric failed', err)
@@ -260,7 +299,7 @@ const downloadCover = async(url: string) => {
   if (!res.ok) throw new Error(`cover http ${res.status}`)
   const buf = await res.arrayBuffer()
   if (!buf.byteLength) throw new Error('empty cover')
-  const contentType = res.headers.get('content-type') || ''
+  const contentType = res.headers.get('content-type') ?? ''
   let mime = 'image/jpeg'
   if (contentType.includes('png')) mime = 'image/png'
   else if (contentType.includes('webp')) mime = 'image/webp'
@@ -269,18 +308,19 @@ const downloadCover = async(url: string) => {
 }
 
 /**
- * 把封面/歌词写入音频标签
- * 两种标签独立处理，任一失败都会在任务上标记，但不影响音频文件可用
+ * 基础元数据自动写入，封面/歌词按设置独立处理。
+ * 详情查询失败回退已有数据，标签写入失败标记任务但保留可用音频。
  */
 const embedTagsToFile = async(task: LX.Download.ListItem) => {
   const wantLyric = settingState.setting['download.embedLyric']
   const wantCover = settingState.setting['download.embedCover']
-  if (!wantLyric && !wantCover) return
+  // Basic tags are always written for supported audio formats.
+  if (!isEmbedSupported(task.metadata.ext) && !wantLyric && !wantCover) return
 
   // 嵌入期间主状态显示「嵌入中」，结束后无论成功/失败都恢复「下载完成」。
   // status 始终为 completed，只切换 statusText，避免影响完成计数与「清除已完成」。
-  const showEmbedding = () => setStatus(task, 'completed', global.i18n.t('download_status_embedding'))
-  const showCompleted = () => setStatus(task, 'completed', global.i18n.t('download_status_completed'))
+  const showEmbedding = () => { setStatus(task, 'completed', global.i18n.t('download_status_embedding')) }
+  const showCompleted = () => { setStatus(task, 'completed', global.i18n.t('download_status_completed')) }
   showEmbedding()
 
   try {
@@ -328,7 +368,7 @@ const embedTagsToFile = async(task: LX.Download.ListItem) => {
         if (!picUrl) {
           // 走统一的封面获取链路：内部会调音乐源 getPic，并缓存到 meta.picUrl
           picUrl = await getPicUrl({
-            musicInfo: task.metadata.musicInfo as LX.Music.MusicInfoOnline,
+            musicInfo: task.metadata.musicInfo,
             isRefresh: false,
           })
         }
@@ -347,13 +387,17 @@ const embedTagsToFile = async(task: LX.Download.ListItem) => {
       }
     }
 
-    // 两者都没拿到有效数据就不必重写文件
-    if (!lyric && !cover) return
+    const current = () => !deletingIds.has(task.id) && getTask(task.id) === task
+    if (!current()) return
+    const metadata = await getDownloadMetadata(task.metadata.musicInfo, current).catch(() => ({ album: task.metadata.musicInfo.meta.albumName }))
+    if (!current()) return
 
     try {
       await embedTags(task.metadata.filePath, ext, {
+        ...metadata,
         title: task.metadata.musicInfo.name,
         artist: task.metadata.musicInfo.singer,
+        album: metadata.album ?? task.metadata.musicInfo.meta.albumName,
         lyric,
         cover: cover?.data,
         coverMime: cover?.mime,
@@ -369,7 +413,7 @@ const embedTagsToFile = async(task: LX.Download.ListItem) => {
     }
   } finally {
     // 嵌入结束：有任一项失败则第一行显示「嵌入失败 (原因)」，否则恢复「下载成功」
-    const embedFailed = task.embedLyric === 'failed' || task.embedCover === 'failed'
+    const embedFailed = !!task.embedError || task.embedLyric === 'failed' || task.embedCover === 'failed'
     if (embedFailed) {
       const reason = task.embedError
       setStatus(task, 'completed', `${global.i18n.t('download_embed_failed_tag')}${reason ? ` (${reason})` : ''}`)
@@ -384,7 +428,18 @@ const URL_EXPIRED_STATUS = new Set([403, 404, 410, 416])
 const MAX_URL_RETRY = 2
 
 const startTask = async(task: LX.Download.ListItem) => {
-  if (runningJobs.has(task.id)) return
+  if (runningJobs.has(task.id) || deletingIds.has(task.id)) return
+  let finish!: () => void
+  let cancelUrl!: () => void
+  const attempt: DownloadAttempt = {
+    canceled: false,
+    canceledUrl: new Promise<undefined>(resolve => { cancelUrl = () => { resolve(undefined) } }),
+    cancel: () => { attempt.canceled = true; cancelUrl() },
+    done: new Promise<void>(resolve => { finish = resolve }),
+    finish: () => { finish() },
+  }
+  attempts.set(task.id, attempt)
+  const current = () => attempts.get(task.id) === attempt && !attempt.canceled && getTask(task.id) === task && !deletingIds.has(task.id)
   setStatus(task, 'run')
   runningJobs.set(task.id, -1)
 
@@ -392,13 +447,15 @@ const startTask = async(task: LX.Download.ListItem) => {
     let retried = 0
     // 每次尝试都重新获取链接，避免复用已过期的直链
     while (true) {
-      const url = await getMusicUrl({
+      const url = await Promise.race([attempt.canceledUrl, getMusicUrl({
         musicInfo: task.metadata.musicInfo,
         quality: task.metadata.quality,
         // 下载必须强制取新链接：音乐源直链带时效签名，复用缓存链接会 410
         isRefresh: true,
         allowToggleSource: true,
-      })
+        isCanceled: () => !current(),
+      })])
+      if (!current()) return
       if (!url) throw new Error('empty url')
 
       const currentTask = getTask(task.id)
@@ -407,12 +464,33 @@ const startTask = async(task: LX.Download.ListItem) => {
         return
       }
       currentTask.metadata.url = url
-      currentTask.metadata.filePath = `${getSavePath()}/${currentTask.metadata.fileName}`
-
-      await ensureDir(getSavePath())
-      if (await existsFile(currentTask.metadata.filePath)) {
-        await unlink(currentTask.metadata.filePath).catch(() => {})
+      // The allocated directory belongs to this task, even after settings change.
+      const directory = currentTask.metadata.filePath.substring(0, currentTask.metadata.filePath.lastIndexOf('/'))
+      await deleteOwnedFiles(task)
+      if (!current()) return
+      await ensureDir(directory)
+      if (!current()) return
+      const reserve = NativeModules.UtilsModule?.reserveDownloadFile as ((path: string) => Promise<boolean>) | undefined
+      if (!reserve) throw new Error('Native exclusive download reservation unavailable')
+      const original = currentTask.metadata.fileName
+      const dot = original.lastIndexOf('.')
+      let suffix = 0
+      while (current()) {
+        const name = suffix ? `${original.slice(0, dot)}_${suffix}${original.slice(dot)}` : original
+        const path = `${directory}/${name}`
+        const reserved = await reserve(path)
+        // Reservation is non-cancelable. Record ownership before observing a
+        // cancellation so remove can clean up a late-created empty file.
+        if (reserved) {
+          ownFile(task, path)
+          currentTask.metadata.fileName = name
+          currentTask.metadata.filePath = path
+        }
+        if (!current()) return
+        if (reserved) break
+        suffix++
       }
+      if (!current()) return
 
       let lastBytes = 0
       let lastTime = Date.now()
@@ -426,6 +504,7 @@ const startTask = async(task: LX.Download.ListItem) => {
         readTimeout: 60000,
         progressDivider: 1,
         progress: (res) => {
+          if (!current()) return
           const now = Date.now()
           const diff = now - lastTime
           let speed = ''
@@ -447,7 +526,8 @@ const startTask = async(task: LX.Download.ListItem) => {
       runningJobs.set(task.id, jobId)
 
       const result = await promise
-      runningJobs.delete(task.id)
+      if (!current()) return
+      runningJobs.set(task.id, -1)
 
       const finishedTask = getTask(task.id)
       if (!finishedTask || deletingIds.has(task.id)) return
@@ -488,6 +568,8 @@ const startTask = async(task: LX.Download.ListItem) => {
 
       // 链接过期（如 410 Gone）：重新获取链接后重试，而不是直接报错
       if (URL_EXPIRED_STATUS.has(statusCode) && retried < MAX_URL_RETRY) {
+        await deleteOwnedFiles(task)
+        if (!current()) return
         retried++
         console.log(`download url expired (http ${statusCode}), refetch ${retried}/${MAX_URL_RETRY}`, finishedTask.metadata.fileName)
         finishedTask.progress = 0
@@ -501,13 +583,18 @@ const startTask = async(task: LX.Download.ListItem) => {
       throw new Error(`http ${statusCode}`)
     }
   } catch (err: any) {
-    runningJobs.delete(task.id)
+    if (!current()) return
     const errorTask = getTask(task.id)
     if (!errorTask) return
     if (errorTask.status == 'pause') return
     console.log('download failed', errorTask.metadata.fileName, err)
     setStatus(errorTask, 'error', `${global.i18n.t('download_status_error')}${err?.message ? ` (${err.message})` : ''}`)
   } finally {
+    if (attempts.get(task.id) === attempt) {
+      attempts.delete(task.id)
+      runningJobs.delete(task.id)
+    }
+    attempt.finish()
     checkStartTask()
   }
 }
@@ -515,51 +602,56 @@ const startTask = async(task: LX.Download.ListItem) => {
 /**
  * 添加下载任务
  */
-export const addTasks = (musicInfos: LX.Music.MusicInfo[], quality?: LX.Quality) =>
-  enqueueAdding(async() => {
-  const onlineList = musicInfos.filter(m => m.source != 'local') as LX.Music.MusicInfoOnline[]
-  if (!onlineList.length) {
-    toast(global.i18n.t('download_tip_not_online'))
-    return
-  }
-  // 创建任务前先确认存储权限，决定落盘到公共 Music 目录还是私有目录
-  await ensureStoragePermission()
-  const targetQuality = quality ?? settingState.setting['download.quality']
-  const isBatch = onlineList.length > 1
-  const strategy = settingState.setting['download.batchQualityFallback'] ?? 'higher'
-  const existsIds = new Set(downloadState.list.map(t => t.id))
-  const tasks = createTasks(onlineList, targetQuality, isBatch, strategy).filter(task => {
-    if (!existsIds.has(task.id)) return true
-    const exist = getTask(task.id)
-    // 已出错的任务允许重新添加
-    return exist ? exist.status == 'error' : false
-  })
-  if (!tasks.length) {
-    toast(global.i18n.t('download_tip_exists'))
-    return
-  }
-  // 多音质无损文件扩展名相同；保留已有文件与队列目标，避免互相覆盖。
-  const replacingIds = new Set(tasks.map(task => task.id))
-  const reservedNames = new Set(downloadState.list.filter(task => !replacingIds.has(task.id)).map(task => task.metadata.fileName))
-  for (const task of tasks) {
-    const original = task.metadata.fileName
-    const dot = original.lastIndexOf('.')
-    const base = original.slice(0, dot)
-    const extension = original.slice(dot)
-    let name = original
-    let suffix = 1
-    while (reservedNames.has(name) || await existsFile(`${getSavePath()}/${name}`)) {
-      name = `${base}_${suffix++}${extension}`
+export const addTasks = async(musicInfos: LX.Music.MusicInfo[], quality?: LX.Quality) => {
+  const versions = new Map(musicInfos.map(info => [info.id, removalVersions.get(info.id) ?? 0]))
+  return enqueueAdding(async() => {
+    const onlineList = musicInfos.filter(m => m.source != 'local')
+    if (!onlineList.length) {
+      toast(global.i18n.t('download_tip_not_online'))
+      return
     }
-    task.metadata.fileName = name
-    task.metadata.filePath = `${getSavePath()}/${name}`
-    reservedNames.add(name)
-  }
-  downloadAction.addTasks(tasks, settingState.setting['list.addMusicLocationType'])
-  saveListNow()
-  toast(global.i18n.t('download_add_success', { num: tasks.length }))
-  checkStartTask()
-})
+    // 创建任务前先确认存储权限，决定落盘到公共 Music 目录还是私有目录
+    await ensureStoragePermission()
+    const targetQuality = quality ?? settingState.setting['download.quality']
+    const isBatch = onlineList.length > 1
+    const strategy = settingState.setting['download.batchQualityFallback'] ?? 'higher'
+    const existsIds = new Set(downloadState.list.map(t => t.id))
+    const tasks = createTasks(onlineList, targetQuality, isBatch, strategy).filter(task => {
+      if (!existsIds.has(task.id)) return true
+      const exist = getTask(task.id)
+      // 已出错的任务允许重新添加
+      return exist ? exist.status == 'error' : false
+    })
+    if (!tasks.length) {
+      toast(global.i18n.t('download_tip_exists'))
+      return
+    }
+    // 多音质无损文件扩展名相同；保留已有文件与队列目标，避免互相覆盖。
+    const replacingIds = new Set(tasks.map(task => task.id))
+    const reservedNames = new Set(downloadState.list.filter(task => !replacingIds.has(task.id)).map(task => task.metadata.fileName))
+    for (const task of tasks) {
+      const directory = task.metadata.filePath.substring(0, task.metadata.filePath.lastIndexOf('/'))
+      const original = task.metadata.fileName
+      const dot = original.lastIndexOf('.')
+      const base = original.slice(0, dot)
+      const extension = original.slice(dot)
+      let name = original
+      let suffix = 1
+      while (reservedNames.has(name) || await existsFile(`${directory}/${name}`)) {
+        name = `${base}_${suffix++}${extension}`
+      }
+      task.metadata.fileName = name
+      task.metadata.filePath = `${directory}/${name}`
+      reservedNames.add(name)
+    }
+    const validTasks = tasks.filter(task => !deletingIds.has(task.id) && (removalVersions.get(task.metadata.musicInfo.id) ?? 0) === versions.get(task.metadata.musicInfo.id))
+    if (!validTasks.length) return
+    downloadAction.addTasks(validTasks, settingState.setting['list.addMusicLocationType'])
+    saveListNow()
+    toast(global.i18n.t('download_add_success', { num: tasks.length }))
+    checkStartTask()
+  })
+}
 
 /**
  * 开始/继续任务
@@ -585,8 +677,9 @@ export const pause = (ids: string[]) => {
   for (const task of downloadState.list) {
     if (!idSet.has(task.id)) continue
     const jobId = runningJobs.get(task.id)
+    const attempt = attempts.get(task.id)
+    if (attempt) attempt.cancel()
     if (jobId != null && jobId >= 0) RNFS.stopDownload(jobId)
-    runningJobs.delete(task.id)
     if (task.status == 'completed') continue
     task.speed = ''
     setStatus(task, 'pause')
@@ -597,30 +690,81 @@ export const pause = (ids: string[]) => {
 /**
  * 移除任务（可选同时删除已下载文件）
  */
-export const remove = async(ids: string[], isDeleteFile: boolean = true) => {
-  const idSet = new Set(ids)
-  for (const id of ids) deletingIds.add(id)
-  // 先标记取消排队任务，等待已开始的原子文件写入结束，随后再删除文件。
-  await Promise.all(ids.map(async id => { await finalizingJobs.get(id) }))
-  for (const task of downloadState.list) {
-    if (!idSet.has(task.id)) continue
-    const jobId = runningJobs.get(task.id)
-    if (jobId != null && jobId >= 0) RNFS.stopDownload(jobId)
-    runningJobs.delete(task.id)
-    if (isDeleteFile) {
-      if (task.metadata.filePath) await unlink(task.metadata.filePath).catch(() => {})
-      const lrcPath = task.metadata.filePath.substring(0, task.metadata.filePath.lastIndexOf('.')) + '.lrc'
-      await unlink(lrcPath).catch(() => {})
+// 同一 ID 的所有调用共享完成屏障；删除文件意图只允许 false -> true。
+const removeOne = async(id: string, isDeleteFile: boolean) => {
+  const existing = removals.get(id)
+  if (existing) {
+    if (existing.phase === 'closed' && isDeleteFile && !existing.deleteFile) {
+      // List removal is already committed. This is a new, file-only operation
+      // against the captured task, never against a replacement with the same ID.
+      existing.deleteFile = true
+      deletingIds.add(id)
+      existing.done = existing.done.then(async() => {
+        try {
+          if (existing.task) await deleteOwnedFiles(existing.task)
+        } finally {
+          deletingIds.delete(id)
+          saveListNow()
+          checkStartTask()
+        }
+      })
+      return existing.done
     }
+    existing.deleteFile ||= isDeleteFile
+    return existing.done
   }
-  downloadAction.removeTasks(ids)
-  for (const id of ids) {
-    deletingIds.delete(id)
-    progressUpdateTime.delete(id)
+  const task = getTask(id)
+  if (!task && isDeleteFile) throw new Error('download task already removed; file deletion intent is closed')
+  const removal: Removal = { phase: 'open', task, deleteFile: isDeleteFile, done: Promise.resolve() }
+  removals.set(id, removal)
+  deletingIds.add(id)
+  if (task) removalVersions.set(task.metadata.musicInfo.id, (removalVersions.get(task.metadata.musicInfo.id) ?? 0) + 1)
+  const attempt = attempts.get(id)
+  attempt?.cancel()
+  const jobId = runningJobs.get(id)
+  const finalizing = finalizingJobs.get(id)
+  removal.done = (async() => {
+    try {
+      // The bridge can throw synchronously. The same finally releases the lock
+      // on both bridge failure and asynchronous writer/filesystem failure.
+      if (jobId != null && jobId >= 0) {
+        try { RNFS.stopDownload(jobId) } catch (err) {
+          if (task && task.status !== 'completed') setStatus(task, 'pause')
+          throw err
+        }
+      }
+      await attempt?.done
+      await finalizing
+      if (!task || getTask(id) !== task) return
+      if (removal.deleteFile) await deleteOwnedFiles(task)
+      // Close intent and remove the list entry without an intervening await.
+      // A late false->true caller must complete a separate file-only operation.
+      removal.phase = 'closed'
+      if (getTask(id) === task) downloadAction.removeTasks([id])
+    } finally {
+      removal.phase = 'closed'
+      deletingIds.delete(id)
+      progressUpdateTime.delete(id)
+      saveListNow()
+      checkStartTask()
+    }
+  })()
+  const clean = () => {
+    const done = removal.done
+    const settled = () => {
+      if (removals.get(id) !== removal) return
+      // A post-close file-only operation extends the barrier and lock.
+      if (removal.done !== done) { clean(); return }
+      removals.delete(id)
+    }
+    void done.then(settled, settled)
   }
-  // 删除必须立即落盘，否则重启后任务会从旧的持久化数据里复活
-  saveListNow()
-  checkStartTask()
+  clean()
+  return removal.done
+}
+
+export const remove = async(ids: string[], isDeleteFile: boolean = true) => {
+  await Promise.all([...new Set(ids)].map(async id => removeOne(id, isDeleteFile)))
 }
 
 export const clearCompleted = async() => {
@@ -641,6 +785,14 @@ export const init = async() => {
   let changed = false
   for (const task of list) {
     if (!task.metadata) continue
+    const recordedFiles = fileRecord(task).ownedDownloadFiles
+    if (Array.isArray(recordedFiles)) {
+      for (const path of recordedFiles) if (typeof path === 'string') ownFile(task, path)
+    } else if (task.isComplate && task.metadata.filePath) {
+      // Legacy completed audio has completion evidence; an allocated/paused
+      // path or an unrelated sidecar does not.
+      ownFile(task, task.metadata.filePath)
+    }
     if (task.processing) {
       task.processing = false
       task.embedError = global.i18n.t('download_embed_interrupted')

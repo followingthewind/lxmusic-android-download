@@ -79,6 +79,12 @@ const setting = {
 }
 const stubs = {
   'react-native-fs': rnfs,
+  'react-native': { NativeModules: { UtilsModule: { reserveDownloadFile: async p => {
+    const abs = toAbs(p)
+    if (files.has(abs) || dirs.has(abs)) return false
+    files.set(abs, '')
+    return true
+  } } } },
   '@/utils/fs': fakeFs,
   '@/store/setting/state': { __esModule: true, default: { setting } },
   '@/config/constant': { storageDataPrefix: { downloadList: '@download_list' } },
@@ -138,6 +144,8 @@ const assert = (name, cond, extra) => {
 
 const origLoad = Module._load
 Module._load = function (request, parent, isMain) {
+  if (request === './metadata') return { getDownloadMetadata: async info => ({ album: info.meta?.albumName }) }
+
   if (Object.prototype.hasOwnProperty.call(stubs, request)) return stubs[request]
   return origLoad.call(this, request, parent, isMain)
 }

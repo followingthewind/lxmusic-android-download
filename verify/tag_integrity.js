@@ -12,7 +12,8 @@ const rnfs={
  appendFile:async(p,s)=>{writes++;if(mode==='drop')return;fs.appendFileSync(p,Buffer.from(s,'base64'))},
  moveFile:async(a,b)=>{moves++;fs.renameSync(a,b)},unlink:async p=>{if(fs.existsSync(p))fs.unlinkSync(p)},
 }
-const stubs={'react-native-fs':rnfs,'@/store/setting/state':{__esModule:true,default:{setting:{'download.chunkSize':20}}},'react-native-quick-base64':{toByteArray:s=>new Uint8Array(Buffer.from(s,'base64')),fromByteArray:a=>Buffer.from(a).toString('base64'),byteLength:s=>Buffer.from(s,'base64').length}}
+const stubs={
+  'react-native': { NativeModules: { UtilsModule: { replaceTagFile: async(a,b) => rnfs.moveFile(a,b) } } },'react-native-fs':rnfs,'@/store/setting/state':{__esModule:true,default:{setting:{'download.chunkSize':20}}},'react-native-quick-base64':{toByteArray:s=>new Uint8Array(Buffer.from(s,'base64')),fromByteArray:a=>Buffer.from(a).toString('base64'),byteLength:s=>Buffer.from(s,'base64').length}}
 const load=Module._load;Module._load=function(n,...a){return n in stubs?stubs[n]:load.call(this,n,...a)}
 const {embedTags}=require('../src/src/core/download/tags.ts')
 const block=(type,data,last=false)=>{const h=Buffer.alloc(4);h[0]=type|(last?128:0);h.writeUIntBE(data.length,1,3);return Buffer.concat([h,data])}

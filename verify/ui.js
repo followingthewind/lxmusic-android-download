@@ -91,6 +91,8 @@ const stubs = {
 }
 const origLoad = Module._load
 Module._load = function (request, parent, isMain) {
+  if (request === './metadata') return { getDownloadMetadata: async info => ({ album: info.meta?.albumName }) }
+
   if (request == 'react') return React
   if (request == 'react/jsx-runtime') return require(path.join(RTR, 'node_modules/react/jsx-runtime'))
   if (Object.prototype.hasOwnProperty.call(stubs, request)) return stubs[request]

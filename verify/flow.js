@@ -59,11 +59,12 @@ const rnfs = {
   stopDownload(id) { const j = jobs.get(id); if (j) j.stopped = true },
 }
 
+rn.NativeModules = { UtilsModule: { reserveDownloadFile: async p => { if (written.has(p)) return false; written.set(p, ''); return true } } }
 const setting = { 'download.fileName': '歌名 - 歌手', 'download.quality': '320k', 'download.path': '', 'download.saveLrc': false, 'list.addMusicLocationType': 'top' }
 const stubs = {
   'react-native': rn,
   'react-native-fs': rnfs,
-  '@/utils/fs': { existsFile: async() => false, mkdir: async() => {}, unlink: async() => {}, writeFile: async() => {} },
+  '@/utils/fs': { existsFile: async p => written.has(p), mkdir: async() => {}, unlink: async p => { written.delete(p) }, writeFile: async() => {} },
   '@/store/setting/state': { __esModule: true, default: { setting } },
   '@/store/theme/hook': { useTheme: () => theme },
   '@/lang': { useI18n: () => i18nT },
@@ -79,6 +80,8 @@ const stubs = {
     requestStoragePermission: async() => true,
   },
   '@/core/music/utils': {
+    getAvailableQualities: m => Object.keys(m.meta._qualitys ?? {}).filter(q => global.lx.qualityList[m.source]?.includes(q)),
+    getBatchDownloadQuality: q => q,
     TRY_QUALITYS_LIST: ['flac24bit', 'flac', '320k'],
     getPlayQuality: (q) => q,
   },
@@ -93,6 +96,8 @@ const stubs = {
 }
 const origLoad = Module._load
 Module._load = function (req, parent, isMain) {
+  if (req === './metadata') return { getDownloadMetadata: async info => ({ album: info.meta?.albumName }) }
+
   if (req == 'react') return React
   if (req == 'react/jsx-runtime') return require(path.join(RTR, 'node_modules/react/jsx-runtime'))
   if (Object.prototype.hasOwnProperty.call(stubs, req)) return stubs[req]

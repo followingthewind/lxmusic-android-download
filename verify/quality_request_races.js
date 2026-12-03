@@ -56,7 +56,8 @@ async function qualityTests() {
   peak = 0; gate = deferred()
   const many = Array.from({ length: 4 }, (_, group) => probe(Array.from({ length: 65 }, (_, i) => song(100 + group * 65 + i)), 'wy'))
   const qq = probe(Array.from({ length: 35 }, (_, i) => song(500 + i, 'tx')), 'tx')
-  await tick(); assert.equal(active, 30)
+  // Shorter foreground QQ request runs before the queued 65-song WY groups.
+  await tick(); assert.equal(active, 1); assert.equal(calls.at(-1).source, 'tx'); assert.equal(calls.at(-1).ids.length, 30)
   gate.resolve(); gate = null; await Promise.all([...many, qq])
   assert(peak <= 30); assert(calls.every(call => call.ids.length <= 30))
   const txCalls = calls.filter(call => call.source === 'tx' && call.ids[0] >= 500)

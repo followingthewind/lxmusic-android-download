@@ -19,11 +19,19 @@ export const setUserLists = (lists: LX.List.UserListInfo[]) => {
   return userLists
 }
 
+// Track explicit writes/removals, including a set followed by a delete during a read.
+const musicListVersions = new Map<string, number>()
+const markMusicListChanged = (id: string) => {
+  musicListVersions.set(id, (musicListVersions.get(id) ?? 0) + 1)
+}
+
 export const setMusicList = (listId: string, musicList: LX.Music.MusicInfo[]): LX.Music.MusicInfo[] => {
+  markMusicListChanged(listId)
   allMusicList.set(listId, musicList)
   return musicList
 }
 export const removeMusicList = (id: string) => {
+  markMusicListChanged(id)
   allMusicList.delete(id)
 }
 
@@ -159,8 +167,9 @@ export const userListsRemove = (ids: string[]) => {
   const changedIds = []
   for (const id of ids) {
     removeUserList(id)
-    if (!allMusicList.has(id)) continue
+    const wasCached = allMusicList.has(id)
     removeMusicList(id)
+    if (!wasCached) continue
     void removeListPosition(id)
     void removeListUpdateInfo(id)
     changedIds.push(id)
@@ -208,7 +217,10 @@ export const getListMusicSync = (id: string | null) => {
 export const getListMusics = async(listId: string): Promise<LX.Music.MusicInfo[]> => {
   if (!listId) return []
   if (allMusicList.has(listId)) return allMusicList.get(listId)!
+  const version = musicListVersions.get(listId)
   const list = await getListMusicsFromStore(listId)
+  // Recheck after I/O: an overwrite or removal takes precedence over disk.
+  if (musicListVersions.get(listId) !== version) return allMusicList.has(listId) ? allMusicList.get(listId)! : []
   return setMusicList(listId, list)
 }
 

@@ -1,13 +1,15 @@
 import { ID3Writer } from 'browser-id3-writer'
 import RNFS from 'react-native-fs'
+import { NativeModules } from 'react-native'
 import { fromByteArray, toByteArray, byteLength } from 'react-native-quick-base64'
 import settingState from '@/store/setting/state'
 import { chunkSizeBytes } from './chunkSize'
+import type { DownloadMetadata } from './metadata'
 
 /**
  * 音频标签嵌入（流式，低内存）
  *
- * mp3: 用 browser-id3-writer 生成 ID3v2.3 标签（TIT2/TPE1/APIC/USLT）
+ * mp3: 保留已有 ID3v2.3/v2.4 帧，仅用 browser-id3-writer 生成指定替换帧
  * flac: 手工生成 Vorbis Comment 块与 PICTURE 块
  *
  * 关键：不能在 native 层用 FileSystem.readFile(path, 'base64') 读整个文件——
@@ -16,19 +18,17 @@ import { chunkSizeBytes } from './chunkSize'
  *   1) 只读取文件头部（metadata 区，通常 < 64KB）到内存并解析
  *   2) 生成新的头部标签字节
  *   3) 建临时文件，先写新标签，再把原文件的音频部分按 CHUNK_SIZE 分块拷贝过去
- *   4) moveFile 原子替换，中途失败则删除临时文件、原文件保持完好
+ *   4) UtilsModule 严格同目录 rename 替换，绝不调用 RNFS.moveFile 的 copy fallback
  *
  * base64 编解码统一用 react-native-quick-base64 的 native 实现（fromByteArray/toByteArray），
  * 与未分块的旧版完全一致——旧版已验证中文歌词不乱码。切勿改回手写 JS base64：
  * 手写实现对 header 里含 0x00 的 ID3/Vorbis 字节编码有误，会造成中文/日文/韩文乱码。
  */
 
-/** 头部读取上限：足以容纳所有 metadata 块（含大封面），且内存可控 */
-const HEAD_SIZE = 1024 * 1024 // 1MB
 /** 每次文件处理开始时读取设置，处理中不改变块大小。默认 20 MiB（中等档）。 */
 const getChunkSize = () => chunkSizeBytes(settingState.setting['download.chunkSize'])
 
-export interface EmbedOptions {
+export interface EmbedOptions extends DownloadMetadata {
   title: string
   artist: string
   /** 原始 LRC 文本，含时间轴 */
@@ -51,22 +51,16 @@ const readRange = async(path: string, position: number, length: number) => {
     const base64 = await RNFS.read(path, size, position + read, 'base64')
     if (!base64) throw new Error('Unexpected end of file while reading metadata')
     const bytes = toByteArray(base64)
-    if (!bytes.length) throw new Error('Empty metadata read')
+    if (!bytes.length || bytes.length > size) throw new Error('Invalid metadata read length')
     out.push(bytes)
     read += bytes.length
   }
   return concatBytes(out)
 }
 
-/** 只读文件头部，用于解析 metadata */
-const readHead = async(path: string) => {
-  const { size } = await RNFS.stat(path)
-  return readRange(path, 0, Math.min(HEAD_SIZE, size))
-}
-
 /**
  * 用临时文件原子替换：先写新头部，再分块拷贝 [audioOffset, fileSize) 的音频数据
- * 中途任何异常都会清理临时文件，原文件不受影响
+ * 写入阶段失败清理不完整临时文件；提交阶段失败保留完整临时文件与原件
  */
 const replaceWithNewHeader = async(
   path: string,
@@ -74,7 +68,13 @@ const replaceWithNewHeader = async(
   audioOffset: number,
   fileSize: number,
 ) => {
-  const tmpPath = `${path}.tagtmp${Date.now()}`
+  if (!Number.isSafeInteger(fileSize) || !Number.isSafeInteger(audioOffset) || audioOffset < 0 || audioOffset > fileSize) {
+    throw new Error('Invalid audio offset or file size')
+  }
+  const atomicReplace = NativeModules.UtilsModule?.replaceTagFile
+  if (typeof atomicReplace !== 'function') throw new Error('Native strict tag replacement unavailable')
+  const tmpPath = `${path}.tagtmp${Date.now()}-${Math.random().toString(36).slice(2)}`
+  let complete = false
   const chunkSize = getChunkSize()
   try {
     // header 用 native base64 编码（nativebase64header 标记），和未分块旧版一致——这是中文歌词不乱码的关键
@@ -95,36 +95,145 @@ const replaceWithNewHeader = async(
     const expectedSize = header.length + fileSize - audioOffset
     const { size: actualSize } = await RNFS.stat(tmpPath)
     if (Number(actualSize) !== expectedSize) throw new Error('Temporary audio file size mismatch')
-    await RNFS.moveFile(tmpPath, path)
+    complete = true
+    await atomicReplace(tmpPath, path)
   } catch (err) {
-    // 清理临时文件，原文件保持完好
-    try { await RNFS.unlink(tmpPath) } catch (_) { /* ignore */ }
+    // A failed/ambiguous commit must never delete the only complete replacement.
+    if (!complete) {
+      try { await RNFS.unlink(tmpPath) } catch (_) { /* ignore */ }
+    } else {
+      throw new Error(`Tag replacement failed or unacknowledged; recover original/replacement at ${path} or ${tmpPath}; ${String(err)}`)
+    }
     throw err
   }
 }
 
 /* ─────────────────────────── mp3 ─────────────────────────── */
 
-/** 解析已有 ID3v2 标签的总字节数（含 10 字节头），无标签返回 0 */
-const getId3TagSize = (data: Uint8Array) => {
-  if (data.length < 10) return 0
-  if (data[0] !== 0x49 || data[1] !== 0x44 || data[2] !== 0x33) return 0 // 'ID3'
-  if (data[3] > 4 || data[4] > 255) return 0 // 版本合法性粗校验
-  const size = ((data[6] & 0x7f) << 21) | ((data[7] & 0x7f) << 14) | ((data[8] & 0x7f) << 7) | (data[9] & 0x7f)
-  return 10 + size
+/** Strict parsing: keep raw frames in their original version, never reinterpret text. */
+const syncSafe = (b: Uint8Array, p: number) => {
+  if (p + 4 > b.length || (b[p] | b[p + 1] | b[p + 2] | b[p + 3]) & 0x80) throw new Error('Invalid ID3 synchsafe size')
+  return b[p] * 0x200000 + b[p + 1] * 0x4000 + b[p + 2] * 0x80 + b[p + 3]
 }
 
+const writeSyncSafe = (b: Uint8Array, p: number, size: number) => {
+  b[p] = (size >>> 21) & 0x7f
+  b[p + 1] = (size >>> 14) & 0x7f
+  b[p + 2] = (size >>> 7) & 0x7f
+  b[p + 3] = size & 0x7f
+}
+
+const id3Frames = (data: Uint8Array, version: number) => {
+  const frames: Array<{ id: string, bytes: Uint8Array }> = []
+  let pos = 10
+  while (pos < data.length) {
+    if (!data[pos]) {
+      if (data.subarray(pos).some(b => b !== 0)) throw new Error('Invalid ID3 padding')
+      break
+    }
+    if (pos + 10 > data.length) throw new Error('Truncated ID3 frame header')
+    const id = String.fromCharCode(...data.subarray(pos, pos + 4))
+    if (!/^[A-Z0-9]{4}$/.test(id)) throw new Error('Invalid ID3 frame identifier')
+    const size = version === 4 ? syncSafe(data, pos + 4) : readUint32BE(data, pos + 4)
+    if (!size || pos + 10 + size > data.length) throw new Error('Invalid ID3 frame size')
+    frames.push({ id, bytes: data.subarray(pos, pos + 10 + size) })
+    pos += 10 + size
+  }
+  return frames
+}
+
+const readId3 = async(path: string, fileSize: number) => {
+  const head = await readRange(path, 0, Math.min(10, fileSize))
+  if (String.fromCharCode(...head.subarray(0, 3)) !== 'ID3') {
+    return { version: 3, audioOffset: 0, frames: [] as ReturnType<typeof id3Frames> }
+  }
+  if (head.length !== 10 || ![3, 4].includes(head[3]) || head[4] !== 0) throw new Error('Unsupported or truncated ID3 header')
+  // Unsynchronisation, extended headers (including CRC), experimental tags and
+  // footers need version-specific rewriting. Fail closed rather than lose frames.
+  if (head[5] !== 0) throw new Error('Unsupported ID3 header flags')
+  const audioOffset = 10 + syncSafe(head, 6)
+  if (audioOffset > fileSize || audioOffset > 64 * 1024 * 1024) throw new Error('ID3 metadata exceeds file size or 64 MiB limit')
+  const data = await readRange(path, 0, audioOffset)
+  return { version: head[3], audioOffset, frames: id3Frames(data, head[3]) }
+}
+
+// 帧有分组/压缩/加密/unsync 等标志时不猜测 payload；原样保留。
+const apicType = (bytes: Uint8Array): number | undefined => {
+  if (bytes[8] || bytes[9]) return undefined
+  const data = bytes.subarray(10)
+  if (data.length < 4 || data[0] > 3) return undefined
+  const mimeEnd = data.indexOf(0, 1)
+  if (mimeEnd < 2 || mimeEnd + 2 >= data.length) return undefined
+  const type = data[mimeEnd + 1]
+  const start = mimeEnd + 2
+  if (data[0] === 0 || data[0] === 3) {
+    const end = data.indexOf(0, start)
+    if (end < 0 || end + 1 >= data.length) return undefined
+  } else {
+    let end = start
+    while (end + 1 < data.length && (data[end] || data[end + 1])) end += 2
+    if (end + 2 >= data.length) return undefined
+  }
+  return type
+}
+
+const cleanText = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : undefined
+const positiveNumber = (value: unknown): number | undefined => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+const numbered = (number: unknown, total: unknown, previous?: string) => {
+  const parts = previous?.split('/') ?? []
+  const oldNumber = parts[0] && /^\d+$/.test(parts[0]) ? positiveNumber(Number(parts[0])) : undefined
+  const oldTotal = parts[1] && /^\d+$/.test(parts[1]) ? positiveNumber(Number(parts[1])) : undefined
+  const n = positiveNumber(number) ?? oldNumber
+  const t = positiveNumber(total) ?? oldTotal
+  if (!positiveNumber(number) && !positiveNumber(total)) return undefined
+  return n ? `${n}${t && t >= n ? `/${t}` : ''}` : undefined
+}
+const readTextFrame = (frame: Uint8Array | undefined) => {
+  if (!frame || frame[8] || frame[9]) return undefined
+  const data = frame.subarray(10)
+  if (data[0] === 0 || data[0] === 3) return String.fromCharCode(...data.subarray(1, Math.min(data.length, 80))).replace(/\0+$/, '')
+  if (data[0] === 1 && data.length >= 3 && ((data[1] === 0xff && data[2] === 0xfe) || (data[1] === 0xfe && data[2] === 0xff))) {
+    const little = data[1] === 0xff
+    let value = ''
+    for (let i = 3; i + 1 < Math.min(data.length, 160); i += 2) value += String.fromCharCode(little ? data[i] | data[i + 1] << 8 : data[i] << 8 | data[i + 1])
+    return value.replace(/\0+$/, '')
+  }
+  return undefined
+}
+const validDate = (value: unknown) => {
+  const date = cleanText(value)
+  if (!date || !/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(date)) return undefined
+  const [year, month = 1, day = 1] = date.split('-').map(Number)
+  const parsed = new Date(0)
+  parsed.setUTCFullYear(year, month - 1, day)
+  return year > 0 && parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day ? date : undefined
+}
+// UTF-16LE with BOM is valid for text frames in both ID3v2.3 and v2.4.
+const textFrame = (id: string, value: string, version: number) => {
+  const bytes = new Uint8Array(13 + value.length * 2)
+  for (let i = 0; i < 4; i++) bytes[i] = id.charCodeAt(i)
+  if (version === 4) writeSyncSafe(bytes, 4, bytes.length - 10)
+  else writeUint32BE(bytes, 4, bytes.length - 10)
+  bytes.set([1, 0xff, 0xfe], 10)
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i)
+    bytes[13 + i * 2] = unit & 0xff
+    bytes[14 + i * 2] = unit >>> 8
+  }
+  return { id, bytes }
+}
 const embedMp3 = async(path: string, options: EmbedOptions) => {
   const { size: fileSize } = await RNFS.stat(path)
-  const head = await readHead(path)
-  const audioOffset = getId3TagSize(head)
+  const { version, audioOffset, frames } = await readId3(path, Number(fileSize))
 
-  // 生成纯 ID3 标签：传空 buffer，addTag() 只返回标签字节（含 padding）
+  // 只用 writer 编码新帧；已有帧由下方合并保留，不能用此标签直接覆盖旧标签
   const writer = new ID3Writer(new ArrayBuffer(0))
 
-  if (options.title) writer.setFrame('TIT2', options.title)
+  const title = cleanText(options.title)
+  const artist = cleanText(options.artist)
+  if (title) writer.setFrame('TIT2', title)
   // TPE1 要求字符串数组
-  if (options.artist) writer.setFrame('TPE1', [options.artist])
+  if (artist) writer.setFrame('TPE1', [artist])
   if (options.lyric) {
     writer.setFrame('USLT', {
       description: '',
@@ -132,7 +241,7 @@ const embedMp3 = async(path: string, options: EmbedOptions) => {
       lyrics: options.lyric,
     })
   }
-  if (options.cover && options.cover.length) {
+  if (options.cover?.length) {
     const coverBuffer = options.cover.buffer.slice(
       options.cover.byteOffset,
       options.cover.byteOffset + options.cover.byteLength,
@@ -146,8 +255,36 @@ const embedMp3 = async(path: string, options: EmbedOptions) => {
     })
   }
 
-  const tagBytes = new Uint8Array(writer.addTag())
-  await replaceWithNewHeader(path, tagBytes, audioOffset, fileSize)
+  const generated = id3Frames(new Uint8Array(writer.addTag()), 3)
+  const extra: Array<[string, unknown]> = [
+    ['TALB', options.album], ['TPE2', options.albumArtist],
+    ['TRCK', numbered(options.trackNumber, options.trackTotal, readTextFrame(frames.find(frame => frame.id === 'TRCK')?.bytes))],
+    ['TPOS', numbered(options.discNumber, options.discTotal, readTextFrame(frames.find(frame => frame.id === 'TPOS')?.bytes))],
+    ['TCON', options.genre], ['TCOM', options.composer], ['TEXT', options.lyricist],
+    ['TCOP', options.copyright],
+  ]
+  const date = validDate(options.date)
+  if (date) extra.push([version === 4 ? 'TDRC' : 'TYER', version === 4 ? date : date.slice(0, 4)])
+  const isrc = cleanText(options.isrc)?.toUpperCase()
+  if (isrc && /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(isrc)) extra.push(['TSRC', isrc])
+  const extraFrames = extra.flatMap(([id, value]) => {
+    const text = cleanText(value)
+    return text ? [textFrame(id, text, version)] : []
+  })
+  const replaced = new Set([...generated, ...extraFrames].map(frame => frame.id))
+  const kept = frames.filter(frame => !replaced.has(frame.id) || (frame.id === 'APIC' && apicType(frame.bytes) !== 3)).map(frame => frame.bytes)
+  const added = generated.map(frame => {
+    const bytes = frame.bytes.slice()
+    // Writer's UTF-16+BOM payloads are valid in both v2.3 and v2.4.
+    // Only frame length encoding changes; never relabel existing v2.4 frames.
+    if (version === 4) writeSyncSafe(bytes, 4, bytes.length - 10)
+    return bytes
+  })
+  const body = concatBytes([...kept, ...added, ...extraFrames.map(frame => frame.bytes)])
+  if (body.length > 0x0fffffff) throw new Error('ID3 tag too large')
+  const header = new Uint8Array([0x49, 0x44, 0x33, version, 0, 0, 0, 0, 0, 0])
+  writeSyncSafe(header, 6, body.length)
+  await replaceWithNewHeader(path, concatBytes([header, body]), audioOffset, Number(fileSize))
 }
 
 /* ─────────────────────────── flac ─────────────────────────── */
@@ -213,9 +350,7 @@ const utf8Decode = (bytes: Uint8Array) => {
   let out = ''
   for (let i = 0; i < bytes.length;) {
     const b = bytes[i]
-    if (b < 0x80) { out += String.fromCharCode(b); i++ }
-    else if (b < 0xe0) { out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i + 1] & 0x3f)); i += 2 }
-    else if (b < 0xf0) {
+    if (b < 0x80) { out += String.fromCharCode(b); i++ } else if (b < 0xe0) { out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i + 1] & 0x3f)); i += 2 } else if (b < 0xf0) {
       out += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f))
       i += 3
     } else {
@@ -271,7 +406,7 @@ const parseFlacBlocks = (data: Uint8Array) => {
     offset = start + length
   }
 
-  if (!isLast || !blocks.length || blocks[0].type !== 0 || blocks[0].data.length !== 34) {
+  if (!isLast || !blocks.length || blocks[0].type !== BLOCK_STREAMINFO || blocks[0].data.length !== 34) {
     throw new Error('Invalid or incomplete FLAC metadata chain')
   }
   return { blocks, audioOffset: offset }
@@ -281,33 +416,35 @@ const parseFlacBlocks = (data: Uint8Array) => {
  * 构造 Vorbis Comment 块数据
  * 格式：vendorLength(4LE) + vendor + count(4LE) + 每条 [length(4LE) + "KEY=value"]
  */
-const buildVorbisComment = (existing: Uint8Array | null, fields: [string, string][]) => {
+const buildVorbisComment = (existing: Uint8Array | null, fields: Array<[string, string]>) => {
   let vendor: Uint8Array<ArrayBufferLike> = utf8Encode('lx-music-mobile')
   const kept: Uint8Array[] = []
 
-  if (existing && existing.length) {
+  const replacedKeys = new Set(fields.map(([name]) => name))
+  if (replacedKeys.has('LYRICS')) replacedKeys.add('UNSYNCEDLYRICS')
+  if (replacedKeys.has('TRACKTOTAL')) replacedKeys.add('TOTALTRACKS')
+  if (replacedKeys.has('DISCTOTAL')) replacedKeys.add('TOTALDISCS')
+  if (existing) {
+    if (existing.length < 8) throw new Error('Invalid Vorbis comment header')
     const vendorLen = readUint32LE(existing, 0)
+    if (vendorLen > existing.length - 8) throw new Error('Invalid Vorbis vendor length')
     vendor = existing.subarray(4, 4 + vendorLen)
-    if (4 + vendorLen + 4 > existing.length) {
-      // 损坏数据兜底
-    } else {
-      const count = readUint32LE(existing, 4 + vendorLen)
-      let p = 8 + vendorLen
-      for (let i = 0; i < count && p + 4 <= existing.length; i++) {
-        const len = readUint32LE(existing, p)
-        if (p + 4 + len > existing.length) break
-        const comment = existing.subarray(p + 4, p + 4 + len)
-        p += 4 + len
-        const eq = comment.indexOf(0x3d) // '='
-        const key = eq > 0 ? utf8Decode(comment.subarray(0, eq)).toUpperCase() : ''
-        // 保留除 TITLE/ARTIST/LYRICS 之外的其他字段（如 ALBUM、DATE）
-        const replacedKeys = fields.map(([name]) => name)
-        if (replacedKeys.includes('LYRICS')) replacedKeys.push('UNSYNCEDLYRICS')
-        if (key && !replacedKeys.includes(key)) {
-          kept.push(comment)
-        }
-      }
+    const count = readUint32LE(existing, 4 + vendorLen)
+    let p = 8 + vendorLen
+    if (count > Math.floor((existing.length - p) / 4)) throw new Error('Invalid Vorbis comment count')
+    for (let i = 0; i < count; i++) {
+      if (p + 4 > existing.length) throw new Error('Truncated Vorbis comment length')
+      const len = readUint32LE(existing, p)
+      p += 4
+      if (len > existing.length - p) throw new Error('Truncated Vorbis comment')
+      const comment = existing.subarray(p, p + len)
+      p += len
+      const eq = comment.indexOf(0x3d)
+      const key = eq > 0 ? utf8Decode(comment.subarray(0, eq)).toUpperCase() : ''
+      // Keep even unknown/nonstandard comments rather than silently dropping data.
+      if (!replacedKeys.has(key)) kept.push(comment)
     }
+    if (p !== existing.length) throw new Error('Unexpected trailing Vorbis metadata')
   }
 
   const comments: Uint8Array[] = kept.slice()
@@ -343,17 +480,31 @@ const buildPictureBlock = (cover: Uint8Array, mime: string) => {
   const descBytes = utf8Encode('')
   const header = new Uint8Array(4 + 4 + mimeBytes.length + 4 + descBytes.length + 16 + 4)
   let p = 0
-  writeUint32BE(header, p, 3); p += 4        // picture type: front cover
+  writeUint32BE(header, p, 3); p += 4 // picture type: front cover
   writeUint32BE(header, p, mimeBytes.length); p += 4
   header.set(mimeBytes, p); p += mimeBytes.length
   writeUint32BE(header, p, descBytes.length); p += 4
   header.set(descBytes, p); p += descBytes.length
-  writeUint32BE(header, p, 0); p += 4        // width 未知
-  writeUint32BE(header, p, 0); p += 4        // height 未知
-  writeUint32BE(header, p, 0); p += 4        // color depth 未知
-  writeUint32BE(header, p, 0); p += 4        // colors 未知
+  writeUint32BE(header, p, 0); p += 4 // width 未知
+  writeUint32BE(header, p, 0); p += 4 // height 未知
+  writeUint32BE(header, p, 0); p += 4 // color depth 未知
+  writeUint32BE(header, p, 0); p += 4 // colors 未知
   writeUint32BE(header, p, cover.length); p += 4
   return concatBytes([header, cover])
+}
+
+// 完整校验 PICTURE 的变长字段；无法确认结构的块保留原字节。
+const pictureType = (data: Uint8Array): number | undefined => {
+  if (data.length < 32) return undefined
+  const mimeLength = readUint32BE(data, 4)
+  let pos = 8 + mimeLength
+  if (pos + 4 > data.length) return undefined
+  const descriptionLength = readUint32BE(data, pos)
+  pos += 4 + descriptionLength
+  if (pos + 20 > data.length) return undefined
+  const length = readUint32BE(data, pos + 16)
+  if (pos + 20 + length !== data.length) return undefined
+  return readUint32BE(data, 0)
 }
 
 /** 按 metadata 块声明长度读完整头部，不能把 1 MiB 截断点误当音频起点。 */
@@ -383,15 +534,30 @@ const embedFlac = async(path: string, options: EmbedOptions) => {
 
   // 提取已有的 Vorbis Comment
   const vorbisBlock = blocks.find(b => b.type === BLOCK_VORBIS_COMMENT)
-  const fields: [string, string][] = [
-    ['TITLE', options.title],
-    ['ARTIST', options.artist],
+  const fields: Array<[string, string]> = []
+  const values: Array<[string, unknown]> = [
+    ['TITLE', options.title], ['ARTIST', options.artist], ['ALBUM', options.album],
+    ['ALBUMARTIST', options.albumArtist], ['GENRE', options.genre],
+    ['COMPOSER', options.composer], ['LYRICIST', options.lyricist],
+    ['COPYRIGHT', options.copyright], ['DATE', validDate(options.date)], ['LYRICS', options.lyric],
   ]
-  if (options.lyric) fields.push(['LYRICS', options.lyric])
+  for (const [key, value] of values) {
+    const text = cleanText(value)
+    if (text) fields.push([key, text])
+  }
+  for (const [key, value] of [
+    ['TRACKNUMBER', options.trackNumber], ['TRACKTOTAL', options.trackTotal],
+    ['DISCNUMBER', options.discNumber], ['DISCTOTAL', options.discTotal],
+  ] as const) {
+    const n = positiveNumber(value)
+    if (n) fields.push([key, String(n)])
+  }
+  const isrc = cleanText(options.isrc)?.toUpperCase()
+  if (isrc && /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(isrc)) fields.push(['ISRC', isrc])
   const vorbisData = buildVorbisComment(vorbisBlock ? vorbisBlock.data : null, fields)
 
   // 组装新块列表：保留 STREAMINFO 与其他未知块，替换/新增 VORBIS_COMMENT、PICTURE
-  const newBlocks: { type: number, data: Uint8Array }[] = []
+  const newBlocks: Array<{ type: number, data: Uint8Array }> = []
   let vorbisInserted = false
 
   for (const block of blocks) {
@@ -402,7 +568,7 @@ const embedFlac = async(path: string, options: EmbedOptions) => {
       }
       continue
     }
-    if (block.type === BLOCK_PICTURE && options.cover?.length) {
+    if (block.type === BLOCK_PICTURE && options.cover?.length && pictureType(block.data) === 3) {
       // 只有取得新封面时才替换；仅嵌歌词或封面获取失败时保留旧封面。
       continue
     }
@@ -413,8 +579,8 @@ const embedFlac = async(path: string, options: EmbedOptions) => {
     // VORBIS_COMMENT 必须紧跟 STREAMINFO 之后
     newBlocks.splice(1, 0, { type: BLOCK_VORBIS_COMMENT, data: vorbisData })
   }
-  if (options.cover && options.cover.length) {
-    newBlocks.push({ type: BLOCK_PICTURE, data: buildPictureBlock(options.cover, options.coverMime || 'image/jpeg') })
+  if (options.cover?.length) {
+    newBlocks.push({ type: BLOCK_PICTURE, data: buildPictureBlock(options.cover, options.coverMime ? options.coverMime : 'image/jpeg') })
   }
 
   // 序列化头部：fLaC + 各块头（type + 24bit 长度 + last 标志）
@@ -424,6 +590,7 @@ const embedFlac = async(path: string, options: EmbedOptions) => {
     const header = new Uint8Array(4)
     header[0] = block.type | (isLast ? 0x80 : 0)
     const len = block.data.length
+    if (len > 0xffffff) throw new Error('FLAC metadata block exceeds 24-bit length limit')
     header[1] = (len >>> 16) & 0xff
     header[2] = (len >>> 8) & 0xff
     header[3] = len & 0xff

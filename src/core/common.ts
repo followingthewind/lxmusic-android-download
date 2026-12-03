@@ -54,11 +54,15 @@ export const exitApp = (reason: string) => {
   console.log('Handle Exit App, Reason: ' + reason)
   if (isDestroying) return
   isDestroying = true
-  void Promise.all([
-    hideDesktopLyric(),
-    destroyPlayer(),
-    hideDesktopLyricView(),
+  let timer: ReturnType<typeof setTimeout> | undefined
+  // Native teardown can fail or hang; an explicit exit remains bounded.
+  const teardown = [hideDesktopLyric, destroyPlayer, hideDesktopLyricView]
+    .map(async work => work())
+  void Promise.race([
+    Promise.allSettled(teardown),
+    new Promise<void>(resolve => { timer = setTimeout(resolve, 3000) }),
   ]).finally(() => {
+    if (timer != null) clearTimeout(timer)
     isDestroying = false
     utilExitApp()
   })

@@ -51,6 +51,31 @@ public class UtilsModule extends ReactContextBaseJavaModule {
     return "UtilsModule";
   }
 
+  /** Exclusive creation closes the exists/open race for a new download. */
+  @ReactMethod
+  public void reserveDownloadFile(String path, Promise promise) {
+    final boolean reserved;
+    try {
+      reserved = DownloadFileReserve.reserve(path);
+    } catch (Exception e) {
+      promise.reject("DOWNLOAD_RESERVE_FAILED", e);
+      return;
+    }
+    promise.resolve(reserved);
+  }
+
+  /** Commit a complete tag file without RNFS copy fallback. */
+  @ReactMethod
+  public void replaceTagFile(String temporaryPath, String targetPath, Promise promise) {
+    try {
+      TagFileReplace.replace(temporaryPath, targetPath);
+    } catch (Exception e) {
+      promise.reject("TAG_RENAME_FAILED", e);
+      return;
+    }
+    promise.resolve(null);
+  }
+
   @ReactMethod
   public void addListener(String eventName) {
     if (listenerCount == 0) {

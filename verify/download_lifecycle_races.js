@@ -1,0 +1,26 @@
+const root=require('path').resolve(__dirname,'..');require(root+'/verify/hooks');const Module=require('module'),assert=require('assert/strict');const defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};const tick=()=>new Promise(r=>setImmediate(r));const jobs=[],urls=[],files=new Map();let reserveGate=defer(),holdReserve=false,reserveHeld=false;let existsGate=defer();let holdExists=false,held=false;const setting={'download.fileName':'歌名','download.quality':'320k','download.path':'/music','download.saveLrc':false,'download.embedLyric':false,'download.embedCover':false,'list.addMusicLocationType':'bottom'};const rnfs={ExternalDirectoryPath:'/private',downloadFile(opts){const d=defer(),job={...d,opts,id:jobs.length+1};jobs.push(job);return {jobId:job.id,promise:d.promise}},stopDownload(){}};const stubs={'react-native':{NativeModules:{UtilsModule:{reserveDownloadFile:async p=>{if(holdReserve&&!reserveHeld){reserveHeld=true;await reserveGate.promise}if(files.has(p))return false;files.set(p,'');return true}}}},'react-native-fs':rnfs,'@/config/constant':{storageDataPrefix:{downloadList:'x'}},'@/store/setting/state':{default:{setting},__esModule:true},'@/plugins/storage':{saveData:async()=>{},getData:async()=>null},'@/core/music/online':{getMusicUrl(){const d=defer();urls.push(d);return d.promise}},'@/core/music/utils':{getAvailableQualities:()=>['320k'],getPlayQuality:q=>q,getBatchDownloadQuality:q=>q},'@/utils/common':{filterFileName:s=>s},'@/utils/tools':{formatMusicName:(f,n)=>n,toast:()=>{},checkStoragePermissions:async()=>true,requestStoragePermission:async()=>true},'@/utils/fs':{existsFile:async p=>{if(holdExists&&p.endsWith('.mp3')&&!held){held=true;await existsGate.promise}return files.has(p)||!p.endsWith('.mp3')},mkdir:async()=>{},unlink:async p=>{files.delete(p)},writeFile:async(p,data)=>{files.set(p,data)}},'./tags':{embedTags:async()=>{},isEmbedSupported:()=>true}};const load=Module._load;Module._load=function(n,...a){
+  if (n === './metadata') return { getDownloadMetadata: async info => ({ album: info.meta?.albumName }) }
+return n in stubs?stubs[n]:load.call(this,n,...a)};global.i18n={t:k=>k};const core=require(root+'/src/src/core/download/index.ts'),state=require(root+'/src/src/store/download/state.ts'),action=require(root+'/src/src/store/download/action.ts').default;const music=id=>({id,source:'wy',name:id,singer:'s',meta:{_qualitys:{'320k':{}}}});const task=(id,status='pause')=>({...core.createTasks([music(id)],'320k')[0],status});
+
+(async()=>{
+ const a=task('a');action.setList([a]);core.start([a.id]);urls[0].resolve('https://x/old');await tick();
+ core.pause([a.id]);core.start([a.id]);assert.equal(jobs.length,1,'Resume waits for canceled native writer to settle');
+ jobs[0].opts.progress({contentLength:1000,bytesWritten:900});await tick();assert.equal(state.getTaskSnapshot(a.id).progress,0);
+ jobs[0].reject(Error('canceled'));await tick();assert.equal(urls.length,2);urls[1].resolve('https://x/new');await tick();assert.equal(jobs.length,2);assert.equal(state.getTaskSnapshot(a.id).status,'run');
+ console.log('PASS canceled callbacks ignored; resume waits for old writer before starting');
+ jobs[1].resolve({statusCode:200,bytesWritten:1000});await tick();await tick();
+ const b=task('b');action.setList([b]);core.start([b.id]);urls.at(-1).resolve('https://x/b');holdReserve=true;reserveHeld=false;await tick();assert(reserveHeld);
+ let removed=false;const removing=core.remove([b.id]).then(()=>{removed=true});await tick();assert(!removed);const count=jobs.length;reserveGate.resolve();await removing;assert(!files.has(b.metadata.filePath),'late reservation is owned and removed');await tick();assert.equal(jobs.length,count);assert.equal(state.default.list.length,0);
+ console.log('PASS delete during reservation waits, cleans late placeholder and never starts a native download');
+ holdReserve=false;
+ const c=task('c');action.setList([c]);core.start([c.id]);urls.at(-1).resolve('https://x/c');await tick();jobs.at(-1).resolve({statusCode:410,bytesWritten:0});await tick();const retryUrl=urls.at(-1);
+ const others=['d','e','f'].map(x=>task(x));action.addTasks(others,'bottom');core.start(others.map(x=>x.id));assert.equal(urls.length,7,'Retry owns one slot; only two new tasks admitted');
+ const latest=urls.slice(-3);latest.forEach((d,i)=>d.resolve('https://x/retry'+i));await tick();assert.equal(state.default.list.filter(t=>t.status==='run').length,3);
+ console.log('PASS 410 refresh retains slot; three-download maximum holds');
+ for(const job of jobs)job.resolve({statusCode:200,bytesWritten:100});await tick();await tick();
+
+ const removingTask=task('removed-during-add','error');action.setList([removingTask]);holdExists=true;held=false;existsGate=defer();
+ const adding=core.addTasks([music('removed-during-add')],'320k');await tick();assert(held);await core.remove([removingTask.id]);existsGate.resolve();await adding;assert.equal(state.default.list.length,0);
+ console.log('PASS pending add cannot resurrect a task removed during filename checks');
+ console.log('ALL DOWNLOAD LIFECYCLE CHECKS PASSED');process.exit(0)
+})().catch(e=>{console.error(e);process.exit(1)});

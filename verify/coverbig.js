@@ -50,6 +50,8 @@ const stubs = {
 }
 const origLoad = Module._load
 Module._load = function (req, parent, isMain) {
+  if (req === 'react-native') return { NativeModules: { UtilsModule: { replaceTagFile: async(a,b) => fs.renameSync(a,b) } } }
+
   if (Object.prototype.hasOwnProperty.call(stubs, req)) return stubs[req]
   return origLoad.call(this, req, parent, isMain)
 }
@@ -71,7 +73,7 @@ const makeBigJpeg = size => {
 // 最小合法 FLAC：fLaC + STREAMINFO(34B) + 音频
 const makeFlac = audioSize => {
   const streaminfo = Buffer.alloc(34) // 全 0 也够解析块结构
-  const blockHdr = Buffer.from([0x00, 0x00, 0x00, 34]) // type=0, last=0, len=34
+  const blockHdr = Buffer.from([0x80, 0x00, 0x00, 34]) // type=0, last=1, len=34
   return Buffer.concat([Buffer.from('fLaC'), blockHdr, streaminfo, makeAudio(audioSize)])
 }
 

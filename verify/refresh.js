@@ -72,6 +72,7 @@ const setting = {
   'list.addMusicLocationType': 'top',
 }
 const stubs = {
+  'react-native': { NativeModules: { UtilsModule: { reserveDownloadFile: async p => { const abs = toAbs(p); if (files.has(abs) || dirs.has(abs)) return false; files.set(abs, ''); return true } } } },
   'react-native-fs': rnfs,
   '@/utils/fs': fakeFs,
   '@/store/setting/state': { __esModule: true, default: { setting } },
@@ -90,6 +91,8 @@ const stubs = {
     requestStoragePermission: async() => true,
   },
   '@/core/music/utils': {
+    getAvailableQualities: m => Object.keys(m.meta._qualitys ?? {}).filter(q => global.lx.qualityList[m.source]?.includes(q)),
+    getBatchDownloadQuality: q => q,
     TRY_QUALITYS_LIST: ['flac24bit', 'flac', '320k'],
     getPlayQuality(highQuality, musicInfo) {
       const TRY = ['flac24bit', 'flac', '320k']
@@ -119,6 +122,8 @@ const stubs = {
 
 const origLoad = Module._load
 Module._load = function (request, parent, isMain) {
+  if (request === './metadata') return { getDownloadMetadata: async info => ({ album: info.meta?.albumName }) }
+
   if (Object.prototype.hasOwnProperty.call(stubs, request)) return stubs[request]
   return origLoad.call(this, request, parent, isMain)
 }

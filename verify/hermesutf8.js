@@ -35,6 +35,8 @@ const stubs = {
 }
 const origLoad = Module._load
 Module._load = function(request) {
+  if (request === 'react-native') return { NativeModules: { UtilsModule: { replaceTagFile: async(a,b) => fs.renameSync(a,b) } } }
+
   if (stubs[request]) return stubs[request]
   return origLoad.apply(this, arguments)
 }

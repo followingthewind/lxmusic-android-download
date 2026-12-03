@@ -36,7 +36,9 @@ const stubs = {
   },
 }
 const load=Module._load
-Module._load=function(n,...args){return n in stubs ? stubs[n] : load.call(this,n,...args)}
+Module._load=function(n,...args){
+  if (n === 'react-native') return { NativeModules: { UtilsModule: { replaceTagFile: async(a,b) => fs.renameSync(a,b) } } }
+return n in stubs ? stubs[n] : load.call(this,n,...args)}
 const {embedTags}=require('../src/src/core/download/tags.ts')
 ;(async()=>{
   const audio=Buffer.alloc(3*1024*1024+37,0xab)

@@ -13,10 +13,28 @@ const cache = new Map<string, { expires: number, info: QualityInfo }>()
 interface InflightQuality {
   promise: Promise<QualityInfo | undefined>
   consumers: Set<() => boolean>
+  job: QualityJob
 }
 const inflight = new Map<string, InflightQuality>()
-// 所有调用共享批次队列。网易批量接口内部逐曲并发，故同时仅运行一个批次。
-let queue: Promise<void> = Promise.resolve()
+// 维持单批次上限，但短列表/单曲可在下一批插队，避免大收藏阻塞前台操作。
+interface QualityJob { priority: number, sequence: number, run: () => Promise<void> }
+const jobs: QualityJob[] = []
+let sequence = 0
+let running = false
+const enqueue = async<T>(run: () => Promise<T>, job: QualityJob): Promise<T> => new Promise<T>((resolve, reject) => {
+  job.run = async() => { await run().then(resolve, reject) }
+  jobs.push(job)
+  if (running) return
+  running = true
+  void Promise.resolve().then(async() => {
+    try {
+      while (jobs.length) {
+        jobs.sort((a, b) => a.priority - b.priority || a.sequence - b.sequence)
+        await jobs.shift()!.run()
+      }
+    } finally { running = false }
+  })
+})
 
 const requestBatch = async(ids: Array<string | number>, source: LX.OnlineSource): Promise<Record<string, QualityInfo>> => {
   if (source === 'wy') return (wyQuality as any)(ids)
@@ -84,14 +102,22 @@ export const supplementQuality = async(list: LX.Music.MusicInfoOnline[], source:
   }
   for (let index = 0; index < missing.length; index += BATCH_SIZE) {
     const batch = missing.slice(index, index + BATCH_SIZE)
-    const task = queue.then(async() => {
+    const job: QualityJob = { priority: groups.size, sequence: sequence++, run: async() => {} }
+    const entries = new Map<string, InflightQuality>()
+    const task = enqueue(async() => {
       try {
         // A shared request survives only while at least one consumer is current.
-        const active = batch.filter(({ key }) => [...inflight.get(key)!.consumers].some(current => current()))
+        const active = batch.filter(({ key }) => {
+          const entry = entries.get(key)!
+          if ([...entry.consumers].some(current => current())) return true
+          // Omitted IDs cannot be joined after the native batch starts.
+          if (inflight.get(key) === entry) inflight.delete(key)
+          return false
+        })
         if (!active.length) return undefined
         const map = await requestBatch(active.map(entry => entry.id), source)
         for (const { key, id } of active) {
-          if (![...inflight.get(key)!.consumers].some(current => current())) continue
+          if (![...entries.get(key)!.consumers].some(current => current())) continue
           // 成功但无音质同样缓存；请求失败则留给下次重试。
           if (!map[id]) continue
           const info = { _types: { ...map[id]._types } }
@@ -103,18 +129,21 @@ export const supplementQuality = async(list: LX.Music.MusicInfoOnline[], source:
         console.log('supplementQuality failed', err)
         return undefined
       }
-    })
-    queue = task.then(() => {})
+    }, job)
     for (const { key, id } of batch) {
+      const entry: InflightQuality = { promise: Promise.resolve(undefined), consumers: new Set(), job }
       const result = task.then(map => map?.[id] ? { _types: { ...map[id]._types } } : undefined)
-        .finally(() => { inflight.delete(key) })
-      inflight.set(key, { promise: result, consumers: new Set() })
+        .finally(() => { if (inflight.get(key) === entry) inflight.delete(key) })
+      entry.promise = result
+      entries.set(key, entry)
+      inflight.set(key, entry)
     }
   }
   for (const [key, group] of groups) {
     const task = inflight.get(key)
     if (task) {
       task.consumers.add(isCurrent)
+      task.job.priority = Math.min(task.job.priority, groups.size)
       pending.push(task.promise.then(info => {
         for (const item of group.items) {
           if (!isCurrent()) break

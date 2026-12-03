@@ -35,7 +35,7 @@ const createDelayNextTimeout = (delay: number) => {
   let timeout: number | null
   const clearDelayNextTimeout = () => {
     // console.log(this.timeout)
-    if (timeout) {
+    if (timeout != null) {
       BackgroundTimer.clearTimeout(timeout)
       timeout = null
     }
@@ -43,9 +43,12 @@ const createDelayNextTimeout = (delay: number) => {
 
   const addDelayNextTimeout = () => {
     clearDelayNextTimeout()
+    const playGen = playRequestGen
+    const urlGen = urlRequestGen
+    const info = playerState.playMusicInfo.musicInfo
     timeout = BackgroundTimer.setTimeout(() => {
       timeout = null
-      if (global.lx.isPlayedStop) return
+      if (playGen !== playRequestGen || urlGen !== urlRequestGen || info !== playerState.playMusicInfo.musicInfo || global.lx.isPlayedStop) return
       console.log('delay next timeout timeout', delay)
       void playNext(true)
     }, delay)
@@ -72,28 +75,35 @@ const diffCurrentMusicInfo = (curMusicInfo: LX.Music.MusicInfo | LX.Download.Lis
 }
 
 let cancelDelayRetry: (() => void) | null = null
-const delayRetry = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false): Promise<string | null> => {
+/** 切歌 generation：handlePlay 递增，debounced 回调可用其 immediate invalidate */
+let playRequestGen = 0
+/** 取链 request generation：setMusicUrl 递增，取链 success/catch/finally 与重试对照 */
+let urlRequestGen = 0
+const delayRetry = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, urlGen = 0): Promise<string | null> => {
   // if (cancelDelayRetry) cancelDelayRetry()
   return new Promise<string | null>((resolve, reject) => {
     const time = getRandom(2, 6)
     setStatusText(global.i18n.t('player__getting_url_delay_retry', { time }))
+    const release = () => { if (cancelDelayRetry === cancel) cancelDelayRetry = null }
     const tiemout = setTimeout(() => {
-      getMusicPlayUrl(musicInfo, isRefresh, true).then((result) => {
-        cancelDelayRetry = null
+      getMusicPlayUrl(musicInfo, isRefresh, true, urlGen).then((result) => {
+        release()
         resolve(result)
       }).catch(async(err: any) => {
-        cancelDelayRetry = null
+        release()
         reject(err)
       })
     }, time * 1000)
-    cancelDelayRetry = () => {
+    const cancel = () => {
       clearTimeout(tiemout)
-      cancelDelayRetry = null
+      release()
       resolve(null)
     }
+    cancelDelayRetry = cancel
   })
 }
-const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, isRetryed = false): Promise<string | null> => {
+const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, isRetryed = false, urlGen = 0): Promise<string | null> => {
+  if (urlGen !== urlRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo) return null
   // this.musicInfo.url = await getMusicPlayUrl(targetSong, type)
   setStatusText(global.i18n.t('player__getting_url'))
   addLoadTimeout()
@@ -106,27 +116,30 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
     isRefresh,
     allowToggleSource: false,
   }) : Promise.reject(new Error('not found'))).catch(async() => {
+    if (urlGen !== urlRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo) return null
     return getMusicUrl({
       musicInfo,
       isRefresh,
       onToggleSource(mInfo) {
-        if (diffCurrentMusicInfo(musicInfo)) return
+        if (urlGen !== urlRequestGen || diffCurrentMusicInfo(musicInfo)) return
         setStatusText(global.i18n.t('toggle_source_try'))
       },
     })
   }).then(url => {
-    if (global.lx.isPlayedStop || diffCurrentMusicInfo(musicInfo)) return null
+    if (global.lx.isPlayedStop || (urlGen && urlGen !== urlRequestGen) || diffCurrentMusicInfo(musicInfo)) return null
 
     return url
   }).catch(async err => {
     // console.log('err', err.message)
+    // 请求已被更晚的取链 invalidate：静默放弃，避免旧失败继续触发重试
+    if (urlGen && urlGen !== urlRequestGen) return null
     if (global.lx.isPlayedStop ||
       diffCurrentMusicInfo(musicInfo) ||
       err.message == requestMsg.cancelRequest) return null
 
-    if (err.message == requestMsg.tooManyRequests) return delayRetry(musicInfo, isRefresh)
+    if (err.message == requestMsg.tooManyRequests) return delayRetry(musicInfo, isRefresh, urlGen)
 
-    if (!isRetryed) return getMusicPlayUrl(musicInfo, isRefresh, true)
+    if (!isRetryed) return getMusicPlayUrl(musicInfo, isRefresh, true, urlGen)
 
     throw err
   })
@@ -134,18 +147,23 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
 
 export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh?: boolean) => {
   // addLoadTimeout()
-  if (!diffCurrentMusicInfo(musicInfo)) return
+  if (musicInfo !== playerState.playMusicInfo.musicInfo) return
+  if (!isRefresh && !diffCurrentMusicInfo(musicInfo)) return
   if (cancelDelayRetry) cancelDelayRetry()
+  const urlGen = ++urlRequestGen
   global.lx.gettingUrlId = createGettingUrlId(musicInfo)
-  void getMusicPlayUrl(musicInfo, isRefresh).then((url) => {
+  void getMusicPlayUrl(musicInfo, isRefresh, false, urlGen).then((url) => {
+    if (urlGen !== urlRequestGen) return
     if (!url) return
     setResource(musicInfo, url, playerState.progress.nowPlayTime)
   }).catch((err: any) => {
+    if (urlGen !== urlRequestGen) return
     console.log(err)
     setStatusText(err.message as string)
     global.app_event.error()
     addDelayNextTimeout()
   }).finally(() => {
+    if (urlGen !== urlRequestGen) return
     if (musicInfo === playerState.playMusicInfo.musicInfo) {
       global.lx.gettingUrlId = ''
       clearLoadTimeout()
@@ -155,10 +173,12 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
 
 // 恢复上次播放的状态
 const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
+  const playGen = playRequestGen
   const musicInfo = playerState.playMusicInfo.musicInfo
   if (!musicInfo) return
 
   setTimeout(() => {
+    if (playGen !== playRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo) return
     global.app_event.setProgress(settingState.setting['player.isSavePlayTime'] ? restorePlayInfo.time : 0, restorePlayInfo.maxTime)
   })
 
@@ -168,7 +188,7 @@ const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
 
   void getPicPath({ musicInfo, listId: playMusicInfo.listId }).then((url: string) => {
     if (
-      musicInfo.id != playMusicInfo.musicInfo?.id ||
+      playGen !== playRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo ||
       playerState.musicInfo.pic == url ||
       playerState.loadErrorPicUrl == url
     ) return
@@ -177,7 +197,7 @@ const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
   })
 
   void getLyricInfo({ musicInfo }).then((lyricInfo) => {
-    if (musicInfo.id != playMusicInfo.musicInfo?.id) return
+    if (playGen !== playRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo) return
     setMusicInfo({
       lrc: lyricInfo.lyric,
       tlrc: lyricInfo.tlyric,
@@ -188,7 +208,7 @@ const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
     global.app_event.lyricUpdated()
   }).catch((err) => {
     console.log(err)
-    if (musicInfo.id != playMusicInfo.musicInfo?.id) return
+    if (playGen !== playRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo) return
     setStatusText(global.i18n.t('lyric__load_error'))
   })
 
@@ -196,12 +216,14 @@ const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
 }
 
 
-const debouncePlay = debounceBackgroundTimer((musicInfo: LX.Player.PlayMusic) => {
+const debouncePlay = debounceBackgroundTimer((musicInfo: LX.Player.PlayMusic, playGen: number) => {
+  // 切歌被更晚的请求 invalidate（already superseded），立即丢弃，仅最新一首生效
+  if (playGen !== playRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo) return
   setMusicUrl(musicInfo)
 
   void getPicPath({ musicInfo, listId: playerState.playMusicInfo.listId }).then((url: string) => {
     if (
-      musicInfo.id != playerState.playMusicInfo.musicInfo?.id ||
+      playGen !== playRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo ||
       playerState.musicInfo.pic == url ||
       playerState.loadErrorPicUrl == url) return
     setMusicInfo({ pic: url })
@@ -209,7 +231,7 @@ const debouncePlay = debounceBackgroundTimer((musicInfo: LX.Player.PlayMusic) =>
   })
 
   void getLyricInfo({ musicInfo }).then((lyricInfo) => {
-    if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
+    if (playGen !== playRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo) return
     setMusicInfo({
       lrc: lyricInfo.lyric,
       tlrc: lyricInfo.tlyric,
@@ -220,13 +242,19 @@ const debouncePlay = debounceBackgroundTimer((musicInfo: LX.Player.PlayMusic) =>
     global.app_event.lyricUpdated()
   }).catch((err) => {
     console.log(err)
-    if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
+    if (playGen !== playRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo) return
     setStatusText(global.i18n.t('lyric__load_error'))
   })
 }, 200)
 
 // 处理音乐播放
 const handlePlay = async() => {
+  const playGen = ++playRequestGen
+  ++urlRequestGen
+  if (cancelDelayRetry) cancelDelayRetry()
+  global.lx.gettingUrlId = ''
+  clearDelayNextTimeout()
+  clearLoadTimeout()
   if (!isInitialized()) {
     await checkNotificationPermission()
     void checkIgnoringBatteryOptimization()
@@ -239,6 +267,7 @@ const handlePlay = async() => {
     })
   }
 
+  if (playGen !== playRequestGen) return
   global.lx.isPlayedStop &&= false
   resetRandomNextMusicInfo()
 
@@ -254,6 +283,7 @@ const handlePlay = async() => {
   if (!musicInfo) return
 
   await setStop()
+  if (playGen !== playRequestGen) return
   global.app_event.pause()
 
   clearDelayNextTimeout()
@@ -262,7 +292,7 @@ const handlePlay = async() => {
 
   if (settingState.setting['player.togglePlayMethod'] == 'random' && !playMusicInfo.isTempPlay) addPlayedList(playMusicInfo as LX.Player.PlayMusicInfo)
 
-  debouncePlay(musicInfo)
+  debouncePlay(musicInfo, playGen)
 }
 
 /**
@@ -272,9 +302,9 @@ const handlePlay = async() => {
  */
 export const playListById = async(listId: string, id: string) => {
   const prevListId = playerState.playInfo.playerListId
-  setPlayListId(listId)
   const musicInfo = getList(listId).find(m => m.id == id)
   if (!musicInfo) return
+  setPlayListId(listId)
   setPlayMusicInfo(listId, musicInfo)
   if (settingState.setting['player.isAutoCleanPlayedList'] || prevListId != listId) clearPlayedList()
   clearTempPlayeList()
@@ -288,16 +318,20 @@ export const playListById = async(listId: string, id: string) => {
  */
 export const playList = async(listId: string, index: number) => {
   const prevListId = playerState.playInfo.playerListId
+  const musicInfo = getList(listId)[index]
+  if (!musicInfo) return
   setPlayListId(listId)
-  setPlayMusicInfo(listId, getList(listId)[index])
+  setPlayMusicInfo(listId, musicInfo)
   if (settingState.setting['player.isAutoCleanPlayedList'] || prevListId != listId) clearPlayedList()
   clearTempPlayeList()
   await handlePlay()
 }
 
 const handleToggleStop = async() => {
+  const stopGen = playRequestGen + 1
   await stop()
   setTimeout(() => {
+    if (stopGen !== playRequestGen) return
     setPlayMusicInfo(null, null)
   })
 }
@@ -355,6 +389,7 @@ export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | n
     if (index < playedList.length) return playedList[index]
   }
   // const isCheckFile = findNum > 2 // 针对下载列表，如果超过两次都碰到无效歌曲，则过滤整个列表内的无效歌曲
+  const selectionGen = playRequestGen
   let { filteredList, playerIndex } = await filterList({ // 过滤已播放歌曲
     listId: currentListId,
     list: currentList,
@@ -363,6 +398,7 @@ export const getNextPlayMusicInfo = async(): Promise<LX.Player.PlayMusicInfo | n
     isNext: true,
   })
 
+  if (selectionGen !== playRequestGen) return null
   if (!filteredList.length) return null
   // let currentIndex: number = filteredList.indexOf(currentList[playInfo.playerPlayIndex])
   if (playerIndex == -1 && filteredList.length) playerIndex = 0
@@ -409,7 +445,7 @@ const handlePlayNext = async(playMusicInfo: LX.Player.PlayMusicInfo) => {
  * @returns
  */
 export const playNext = async(isAutoToggle = false): Promise<void> => {
-  if (playerState.tempPlayList.length) { // 如果稍后播放列表存在歌曲则直接播放改列表的歌曲
+  if (playerState.tempPlayList.length) { // 如果稍后播放列表存在歌曲则直接播放改列表的歌曲（行为保持不变）
     const playMusicInfo = playerState.tempPlayList[0]
     removeTempPlayList(0)
     await handlePlayNext(playMusicInfo)
@@ -457,6 +493,7 @@ export const playNext = async(isAutoToggle = false): Promise<void> => {
     return
   }
   // const isCheckFile = findNum > 2 // 针对下载列表，如果超过两次都碰到无效歌曲，则过滤整个列表内的无效歌曲
+  const selectionGen = playRequestGen
   let { filteredList, playerIndex } = await filterList({ // 过滤已播放歌曲
     listId: currentListId,
     list: currentList,
@@ -465,6 +502,7 @@ export const playNext = async(isAutoToggle = false): Promise<void> => {
     isNext: true,
   })
 
+  if (selectionGen !== playRequestGen) return
   if (!filteredList.length) return handleToggleStop()
   // let currentIndex: number = filteredList.indexOf(currentList[playInfo.playerPlayIndex])
   if (playerIndex == -1 && filteredList.length) playerIndex = 0
@@ -544,6 +582,7 @@ export const playPrev = async(isAutoToggle = false): Promise<void> => {
   }
 
   // const isCheckFile = findNum > 2
+  const selectionGen = playRequestGen
   let { filteredList, playerIndex } = await filterList({ // 过滤已播放歌曲
     listId: currentListId,
     list: currentList,
@@ -551,6 +590,7 @@ export const playPrev = async(isAutoToggle = false): Promise<void> => {
     playerMusicInfo: currentList[playInfo.playerPlayIndex],
     isNext: false,
   })
+  if (selectionGen !== playRequestGen) return
   if (!filteredList.length) return handleToggleStop()
 
   // let currentIndex = filteredList.indexOf(currentList[playInfo.playerPlayIndex])
@@ -583,7 +623,6 @@ export const playPrev = async(isAutoToggle = false): Promise<void> => {
     if (nextIndex < 0) return
   }
 
-
   await handlePlayNext({
     musicInfo: filteredList[nextIndex],
     listId: currentListId,
@@ -614,8 +653,15 @@ export const pause = async() => {
  * 停止播放
  */
 export const stop = async() => {
+  ++urlRequestGen
+  const stopGen = ++playRequestGen
+  if (cancelDelayRetry) cancelDelayRetry()
+  global.lx.gettingUrlId = ''
+  clearDelayNextTimeout()
+  clearLoadTimeout()
   await setStop()
   setTimeout(() => {
+    if (stopGen !== playRequestGen) return
     global.app_event.stop()
   })
 }
