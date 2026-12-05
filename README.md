@@ -9,6 +9,5 @@ lx魔改版，闲的没事让ai帮忙给落雪音乐移动版加了下载歌曲�
 5.实现每日推荐(尽力了)(借用https://github.com/laodouM/LX-Music-)
 ### 计划实现的功能
 1.收藏机制优化(做成类似喜欢列表样式的)
-2.
 ### 计划采纳的建议
 安装包分为两版，一版为原包名原名称，另一版为cn.toside.music.mobile.download包名，但名字没想好，可在issues提出建议
