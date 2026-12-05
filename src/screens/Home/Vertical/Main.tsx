@@ -4,6 +4,7 @@ import Search from '../Views/Search'
 import SongList from '../Views/SongList'
 import Mylist from '../Views/Mylist'
 import Leaderboard from '../Views/Leaderboard'
+import DailyRecommendation from '../Views/DailyRecommendation'
 import Setting from '../Views/Setting'
 import Download from '../Views/Download'
 import commonState, { type InitState as CommonState } from '@/store/common/state'
@@ -218,14 +219,16 @@ const viewMap = {
   nav_search: 0,
   nav_songlist: 1,
   nav_top: 2,
-  nav_love: 3,
-  nav_download: 4,
-  nav_setting: 5,
+  nav_daily_rec: 3,
+  nav_love: 4,
+  nav_download: 5,
+  nav_setting: 6,
 }
 const indexMap = [
   'nav_search',
   'nav_songlist',
   'nav_top',
+  'nav_daily_rec',
   'nav_love',
   'nav_download',
   'nav_setting',
@@ -321,6 +324,9 @@ const Main = () => {
       <View collapsable={false} key="nav_top" style={styles.pageStyle}>
         <LeaderboardPage />
       </View>
+      <View collapsable={false} key="nav_daily_rec" style={styles.pageStyle}>
+        <DailyRecommendation />
+      </View>
       <View collapsable={false} key="nav_love" style={styles.pageStyle}>
         <MylistPage />
       </View>
@@ -338,6 +344,9 @@ const Main = () => {
       </View>
       <View collapsable={false} key="nav_top" style={styles.pageStyle}>
         <Leaderboard />
+      </View>
+      <View collapsable={false} key="nav_daily_rec" style={styles.pageStyle}>
+        <DailyRecommendation />
       </View>
       <View collapsable={false} key="nav_love" style={styles.pageStyle}>
         <Mylist />

@@ -1,3 +1,4 @@
+import { finishListening, flushListening } from './dailyRecommendation/history'
 import { hideDesktopLyric } from './desktopLyric'
 import { exitApp as utilExitApp } from '@/utils/nativeModules/utils'
 import { destroy as destroyPlayer } from '@/plugins/player/utils'
@@ -50,19 +51,37 @@ export const setLanguage = (locale: Parameters<typeof applyLanguage>[0]) => {
 
 
 let isDestroying = false
+// Storage and native teardown each have a bounded budget for explicit exit.
+const settleExit = async(work: Promise<unknown>, timeout: number) => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([work, new Promise<void>(resolve => { timer = setTimeout(resolve, timeout) })])
+  } finally { if (timer != null) clearTimeout(timer) }
+}
+const flushExitListening = async() => {
+  const deadline = Date.now() + 2000
+  for (let attempt = 0; attempt < 40 && Date.now() < deadline; attempt++) {
+    try {
+      if (await flushListening()) return
+    } catch (error) { console.log('exit listening flush failed', error) }
+    if (attempt < 39 && Date.now() < deadline) await new Promise<void>(resolve => { setTimeout(resolve, 50) })
+  }
+}
 export const exitApp = (reason: string) => {
   console.log('Handle Exit App, Reason: ' + reason)
   if (isDestroying) return
   isDestroying = true
-  let timer: ReturnType<typeof setTimeout> | undefined
-  // Native teardown can fail or hang; an explicit exit remains bounded.
-  const teardown = [hideDesktopLyric, destroyPlayer, hideDesktopLyricView]
-    .map(async work => work())
-  void Promise.race([
-    Promise.allSettled(teardown),
-    new Promise<void>(resolve => { timer = setTimeout(resolve, 3000) }),
-  ]).finally(() => {
-    if (timer != null) clearTimeout(timer)
+  const flush = async() => {
+    global.app_event.stop()
+    finishListening(false)
+    await settleExit(flushExitListening(), 2000)
+  }
+  void flush().catch(error => { console.log('exit listening cleanup failed', error) }).then(async() => {
+    // Wrap each call to contain synchronous native errors as well as rejections.
+    const teardown = [hideDesktopLyric, destroyPlayer, hideDesktopLyricView]
+      .map(async work => work())
+    await settleExit(Promise.allSettled(teardown), 3000)
+  }).catch(error => { console.log('exit cleanup failed', error) }).finally(() => {
     isDestroying = false
     utilExitApp()
   })

@@ -30,6 +30,7 @@ export interface ListProps {
   progressViewOffset?: number
   ListHeaderComponent?: FlatListType['ListEmptyComponent']
   checkHomePagerIdle: boolean
+  onVisibleSongs?: (songs: LX.Music.MusicInfoOnline[]) => void
   rowType?: RowInfoType
 }
 export interface ListType {
@@ -55,7 +56,14 @@ const List = forwardRef<ListType, ListProps>(({
   ListHeaderComponent,
   checkHomePagerIdle,
   rowType,
+  onVisibleSongs,
 }, ref) => {
+  const visibleCallback = useRef(onVisibleSongs)
+  visibleCallback.current = onVisibleSongs
+  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 50, minimumViewTime: 300 }).current
+  const onViewableItemsChanged = useRef<NonNullable<FlatListType['onViewableItemsChanged']>>(({ viewableItems }) => {
+    visibleCallback.current?.(viewableItems.filter(item => item.isViewable).map(item => item.item as LX.Music.MusicInfoOnline))
+  }).current
   // const t = useI18n()
   const theme = useTheme()
   const flatListRef = useRef<FlatList>(null)
@@ -234,6 +242,8 @@ const List = forwardRef<ListType, ListProps>(({
       ref={flatListRef}
       style={styles.list}
       data={currentList}
+      onViewableItemsChanged={onViewableItemsChanged}
+      viewabilityConfig={viewabilityConfig}
       numColumns={rowInfo.current.rowNum}
       horizontal={false}
       maxToRenderPerBatch={4}

@@ -6,6 +6,8 @@ declare global {
 
     interface AppSetting {
       version: string
+      /** Comma-separated daily recommendation platforms; at least one. */
+      'recommendation.platforms': string
       /**
        * 是否跟随系统切换亮暗主题
        */

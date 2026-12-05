@@ -6,6 +6,9 @@ import { isTempId, isEmpty } from './utils'
 // import { play as lrcPlay, pause as lrcPause } from '@/core/lyric'
 import { exitApp } from '@/core/common'
 import { getCurrentTrackId } from './playList'
+import BackgroundTimer from 'react-native-background-timer'
+import playerState from '@/store/player/state'
+import { sampleListening, resetListeningBaseline, finishListening, flushListening, getListeningEpoch } from '@/core/dailyRecommendation/history'
 import { pause, play, playNext, playPrev } from '@/core/player/player'
 
 let isInitialized = false
@@ -28,6 +31,93 @@ const registerPlaybackService = async() => {
   if (isInitialized) return
 
   console.log('reg services...')
+  // 独立后台采样，不依赖播放详情页可见性或亮屏状态。
+  let timer: number | null = null
+  // Native calls cannot be canceled. Keep one recovery slot, with two batches maximum.
+  const sampleTimeout = 5000
+  const maxPendingSamples = 2
+  let pendingSamples = 0
+  let sampling: { startedAt: number, state?: TPState } | null = null
+  let playbackRevision = 0
+  let generation = 0
+  let playing = false
+  const suspend = (finish = false) => {
+    playing = false
+    generation++
+    sampling = null
+    if (timer != null) BackgroundTimer.clearInterval(timer)
+    timer = null
+    resetListeningBaseline()
+    if (finish) finishListening(false)
+    void flushListening()
+  }
+  const sample = () => {
+    if (!playing) return
+    if (sampling) {
+      if (Date.now() - sampling.startedAt < sampleTimeout) return
+      sampling = null
+      resetListeningBaseline()
+    }
+    if (pendingSamples >= maxPendingSamples) return
+    const info = playerState.playMusicInfo.musicInfo
+    if (!info || global.lx.gettingUrlId) { resetListeningBaseline(); return }
+    const currentGeneration = generation
+    const epoch = getListeningEpoch()
+    const revision = playbackRevision
+    const request: { startedAt: number, state?: TPState } = { startedAt: Date.now() }
+    sampling = request
+    pendingSamples++
+    let remaining = 4
+    // Retain the reservation until every native sibling settles, even after a rejection.
+    const query = async<T>(read: () => Promise<T>): Promise<T> => {
+      let result: Promise<T>
+      try { result = Promise.resolve(read()) } catch (error) { result = Promise.reject(error) }
+      return result.finally(() => { if (--remaining === 0) pendingSamples-- })
+    }
+    const isCurrent = () => sampling === request && playing && currentGeneration === generation && epoch === getListeningEpoch()
+    void Promise.all([query(async() => {
+      const state = await TrackPlayer.getState()
+      request.state = state
+      return state
+    }), query(async() => TrackPlayer.getPosition()), query(async() => TrackPlayer.getDuration()), query(getCurrentTrackId)])
+      .then(([state, position, duration, track]) => {
+        if (!isCurrent()) return
+        if (Date.now() - request.startedAt >= sampleTimeout) { resetListeningBaseline(); return }
+        if (state !== TPState.Playing) {
+          // A newer Playing event outranks a stale native state read.
+          if (revision === playbackRevision) suspend()
+          return
+        }
+        if (playerState.playMusicInfo.musicInfo !== info || global.lx.gettingUrlId || typeof track !== 'string' || track.split('__//')[0] !== info.id || /\/\/default$/.test(track)) {
+          resetListeningBaseline()
+          return
+        }
+        const song = 'progress' in info ? info.metadata.musicInfo : info
+        sampleListening(song, position, duration, true, Date.now(), epoch)
+      }).catch(() => {
+        if (isCurrent()) resetListeningBaseline()
+      }).finally(() => { if (sampling === request) sampling = null })
+  }
+  const resume = () => {
+    if (playing) return
+    playing = true
+    generation++
+    resetListeningBaseline()
+    timer = BackgroundTimer.setInterval(sample, 1000)
+    sample()
+  }
+  global.app_event.on('play', resume)
+  global.app_event.on('setProgress', resetListeningBaseline)
+  global.app_event.on('pause', () => { suspend() })
+  global.app_event.on('error', () => { suspend() })
+  global.app_event.on('stop', () => { suspend(true) })
+  global.app_event.on('playerEnded', () => { suspend(true) })
+  global.app_event.on('musicToggled', () => { suspend(true) })
+  // TrackPlayer 2.1.2 has no progress event; bootstrap an already playing service.
+  const initialGeneration = generation
+  void TrackPlayer.getState().then(state => {
+    if (initialGeneration === generation && state === TPState.Playing) resume()
+  }).catch(() => {})
   TrackPlayer.addEventListener(TPEvent.RemotePlay, () => {
     // console.log('remote-play')
     play()
@@ -77,7 +167,15 @@ const registerPlaybackService = async() => {
   })
 
   TrackPlayer.addEventListener(TPEvent.PlaybackState, async info => {
+    playbackRevision++
+    if (info.state !== TPState.Playing) suspend()
+    else if (sampling?.state != null && sampling.state !== TPState.Playing) {
+      // Replace a known stale Paused batch, but preserve finite Playing reads.
+      generation++
+      sampling = null
+    }
     if (global.lx.gettingUrlId || isTempId()) return
+    if (info.state === TPState.Playing) { resume(); sample() }
     // let currentIsPlaying = false
 
     switch (info.state) {

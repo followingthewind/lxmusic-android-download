@@ -1,10 +1,12 @@
 # LX Music Android Download
 
-基于 [lyswhut/lx-music-mobile](https://github.com/lyswhut/lx-music-mobile) v1.9.4 的定制源码，版本保持 `1.9.4 / versionCode 81`。当前上传内容对应 **hq-fix14**，基于仓库 main@230cc400 还原后逐项修复。版本号保持不变，本次不包含每日推荐。
+基于 [lyswhut/lx-music-mobile](https://github.com/lyswhut/lx-music-mobile) v1.9.4 的定制源码，版本保持 `1.9.4 / versionCode 81`。本次源码对应已交付的 **hq-fix16**，详见 [fix16 源码状态与验证范围](FIX16_SOURCE.md)。
 
-新增：下载基础歌名/歌手/专辑独立写入、网易与QQ详情元信息补全，原生独占下载文件与严格标签替换，播放器旧请求与seek竞态保护，存储分片安全提交/回收，音质共享队列和列表/导航清理修复。42组关联离线回归、类型及目标规范检查通过；新包572个源码模块已与sourcemap核对，尚未真机验证。详见 `NEW_VERSION_ISSUES_RECHECK.md`、`CURRENT_REPAIR_AUDIT.md` 和 `METADATA_REAPPLY.md`。
+保留 fix14 的下载元信息、原生文件保护、播放请求、存储分片、音质队列及列表导航修复；加入个性化每日推荐、五音源复选、六场景和实际收听统计。日推加载使用覆盖整个歌曲列表的居中圆圈遮罩，缓存命中直接展示，结果与音质就绪后立即显示；没有纸飞机和送达动画等待。
 
-对应APK：`lx-music-mobile-v1.9.4-hq-fix14-universal.apk`，41,783,292 字节，MD5 `b991b4a8cb59a1b96e9133aaed569e19`。本次只提交源码，不上传APK或创建Release。
+当前业务源码已回退并逐项匹配 fix16 构建快照，不包含 fix17 后续修复或 CarWith 适配。fix16 历史 APK 的 580 个应用模块、签名、版本和四 ABI 已核验；此次回退后的全项目 TypeScript 及日推设置、导航检查通过，尚未做真机验证。
+
+对应 APK：`lx-music-mobile-v1.9.4-hq-fix16-universal.apk`，41,815,110 字节，MD5 `af930f05367b6174874e540457c790ec`。本次提交源码，不上传 APK 或创建 Release。
 
 ## 功能
 
@@ -15,6 +17,7 @@
 - 嵌入后处理并发固定为 **1**，下载并发最多 3；文件复制完整性保护、FLAC 原封面/歌词保留及删除竞争保护。
 - 下载列表按任务独立订阅，避免每次进度更新扫描整张历史列表。
 - 音效面板、均衡器、卷积混响和音高调节。
+- 个性化每日推荐：独立导航、固定头部、五音源复选、六场景、本地偏好与实际收听反馈、可视曝光降权、多样性及换一批；整列表圆圈加载遮罩。
 
 ## 目录
 

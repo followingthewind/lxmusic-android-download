@@ -1,3 +1,4 @@
+import { beginListeningSeek, endListeningSeek } from '@/core/dailyRecommendation/history'
 import { updateListMusics } from '@/core/list'
 import { setMaxplayTime, setNowPlayTime } from '@/core/player/progress'
 import { setCurrentTime, getDuration, getPosition } from '@/plugins/player'
@@ -85,12 +86,14 @@ export default () => {
     setNowPlayTime(time)
     progressEpoch++
     const token = ++seekSerial
+    const listeningToken = beginListeningSeek()
     const info = playerState.playMusicInfo.musicInfo
     pendingSeeks.add(token)
     void Promise.resolve().then(async() => {
       if (!pendingSeeks.has(token) || info !== playerState.playMusicInfo.musicInfo) return
       await setCurrentTime(time)
     }).catch(error => { console.log(error) }).finally(() => {
+      endListeningSeek(listeningToken)
       if (pendingSeeks.delete(token)) progressEpoch++
     })
 

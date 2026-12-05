@@ -4,6 +4,7 @@ import Basic from './settings/Basic'
 import Player from './settings/Player'
 import LyricDesktop from './settings/LyricDesktop'
 import Search from './settings/Search'
+import Recommendation from './settings/Recommendation'
 import List from './settings/List'
 import Download from './settings/Download'
 import Sync from './settings/Sync'
@@ -17,6 +18,7 @@ export const SETTING_SCREENS = [
   'player',
   'lyric_desktop',
   'search',
+  'recommendation',
   'list',
   'download',
   'sync',
@@ -53,6 +55,7 @@ const Main = forwardRef<MainType, {}>((props, ref) => {
       case 'player': return <Player />
       case 'lyric_desktop': return <LyricDesktop />
       case 'search': return <Search />
+      case 'recommendation': return <Recommendation />
       case 'list': return <List />
       case 'download': return <Download />
       case 'sync': return <Sync />

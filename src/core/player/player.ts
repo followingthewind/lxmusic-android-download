@@ -1,3 +1,4 @@
+import { finishListening } from '@/core/dailyRecommendation/history'
 import { isInitialized, initial as playerInitial, isEmpty, setPause, setPlay, setResource, setStop, initTrackInfo } from '@/plugins/player'
 import {
   setStatusText,
@@ -304,6 +305,7 @@ export const playListById = async(listId: string, id: string) => {
   const prevListId = playerState.playInfo.playerListId
   const musicInfo = getList(listId).find(m => m.id == id)
   if (!musicInfo) return
+  finishListening(true)
   setPlayListId(listId)
   setPlayMusicInfo(listId, musicInfo)
   if (settingState.setting['player.isAutoCleanPlayedList'] || prevListId != listId) clearPlayedList()
@@ -320,6 +322,7 @@ export const playList = async(listId: string, index: number) => {
   const prevListId = playerState.playInfo.playerListId
   const musicInfo = getList(listId)[index]
   if (!musicInfo) return
+  finishListening(true)
   setPlayListId(listId)
   setPlayMusicInfo(listId, musicInfo)
   if (settingState.setting['player.isAutoCleanPlayedList'] || prevListId != listId) clearPlayedList()
@@ -448,6 +451,7 @@ export const playNext = async(isAutoToggle = false): Promise<void> => {
   if (playerState.tempPlayList.length) { // 如果稍后播放列表存在歌曲则直接播放改列表的歌曲（行为保持不变）
     const playMusicInfo = playerState.tempPlayList[0]
     removeTempPlayList(0)
+    finishListening(!isAutoToggle)
     await handlePlayNext(playMusicInfo)
     return
   }
@@ -484,11 +488,13 @@ export const playNext = async(isAutoToggle = false): Promise<void> => {
     }
 
     if (index < playedList.length) {
+      finishListening(!isAutoToggle)
       await handlePlayNext(playedList[index])
       return
     }
   }
   if (randomNextMusicInfo.info) {
+    finishListening(!isAutoToggle)
     await handlePlayNext(randomNextMusicInfo.info)
     return
   }
@@ -535,6 +541,7 @@ export const playNext = async(isAutoToggle = false): Promise<void> => {
   }
   if (nextIndex < 0) return
 
+  finishListening(!isAutoToggle)
   await handlePlayNext({
     musicInfo: filteredList[nextIndex],
     listId: currentListId,
@@ -576,6 +583,7 @@ export const playPrev = async(isAutoToggle = false): Promise<void> => {
     }
 
     if (index > -1) {
+      finishListening(!isAutoToggle)
       await handlePlayNext(playedList[index])
       return
     }
@@ -623,6 +631,7 @@ export const playPrev = async(isAutoToggle = false): Promise<void> => {
     if (nextIndex < 0) return
   }
 
+  finishListening(!isAutoToggle)
   await handlePlayNext({
     musicInfo: filteredList[nextIndex],
     listId: currentListId,
