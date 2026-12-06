@@ -8,7 +8,7 @@ import { hasDislike } from '@/core/dislikeList'
 import { supplementQuality } from '@/core/music/qualitySupplement'
 import { getListenHistory, getTrackKey } from './history'
 import { buildPreferences, getPreferenceLabels, hashNumber, scoreCandidates, selectDiverse, type Candidate, type BehaviorSeed } from './engine'
-import { createSceneProfile, getSongTagProfile, mergeTagProfiles, SCENE_IDS, type DailyScene } from './tags'
+import { getSongTagProfile, SCENE_IDS, type DailyScene } from './tags'
 import { getRecommendationExposures } from './exposure'
 
 export type { DailyScene } from './tags'
@@ -37,7 +37,8 @@ const boards: Record<Platform, string[]> = {
   wy: ['3778678', '3779629'],
   mg: ['27186466', '27553319'],
 }
-const CACHE = 'daily_personalized_cache_v2'
+// v2 results used synthetic query tags and must be regenerated once.
+const CACHE = 'daily_personalized_cache_v3'
 const sceneSearch: Record<Exclude<DailyScene, 'all'>, string> = {
   calm: '安静轻音乐', focus: '学习纯音乐', workout: '运动健身', night: '夜晚轻音乐', commute: '通勤驾驶',
 }
@@ -214,10 +215,8 @@ export const getDailyRecommendations = async(source: DailyRecommendationSource, 
           const musicInfo = toNewMusicInfo(info) as LX.Music.MusicInfoOnline
           if (musicInfo.source !== platform || !musicInfo.id || !musicInfo.name || !musicInfo.meta || hasDislike(musicInfo)) return
           const profile = getSongTagProfile(musicInfo)
-          // Language alone cannot establish scene relevance. Preserve explicit metadata,
-          // using search-route evidence only when style/mood/scene tags are unavailable.
-          const hasSceneTags = [profile.styles, profile.moods, profile.scenes].some(tags => Object.keys(tags).length)
-          if (route === 'tag' && !hasSceneTags) mergeTagProfiles(profile, createSceneProfile(scene))
+          // A scene query is weak retrieval evidence, not a song's genre or mood.
+          // Keep the real profile intact; scoreCandidates handles tagless search routes.
           candidates.push({ musicInfo, route, order, profile })
         })
       }

@@ -1,5 +1,5 @@
 import { httpFetch } from '../../request'
-import { sizeFormate, formatPlayTime } from '../../index'
+import { sizeFormate, formatPlayTime, pickMusicTagMetadata } from '../../index'
 import { toMD5, formatSingerName } from '../utils'
 
 export const createSignature = (time, str) => {
@@ -174,6 +174,7 @@ export default {
         if (img && !/https?:/.test(data.img3)) img = 'http://d.musicapp.migu.cn' + img
 
         list.push({
+          ...pickMusicTagMetadata(data),
           singer: formatSingerName(data.singerList),
           name: data.name,
           albumName: data.album,

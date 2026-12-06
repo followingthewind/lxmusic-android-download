@@ -117,10 +117,14 @@ export const scoreCandidates = (candidates: Candidate[], preferences: Preference
     const tagScore = dimensions.reduce((sum, dim) => sum + getDimensionMatch(preferences.tagWeights[dim], candidate.profile[dim]) * (dim === 'styles' ? 2.4 : 0.8), 0)
     const sceneScore = dimensions.reduce((sum, dim) => sum + getDimensionMatch(sceneProfile[dim], candidate.profile[dim]) *
       (dim === 'scenes' ? 6 : dim === 'moods' ? 2 : 1), 0)
+    const hasSceneTags = [candidate.profile.styles, candidate.profile.moods, candidate.profile.scenes].some(tags => Object.keys(tags).length)
+    // Unknown search hits receive a small route bonus, never fabricated genre/mood tags.
+    // Explicit but unrelated metadata must not be overridden by the search query.
+    const searchSceneScore = options.scene && options.scene !== 'all' && candidate.route === 'tag' && !hasSceneTags ? 1 : 0
     const shown = options.exposures[key]
     const age = shown == null ? Infinity : Math.max(0, now - shown) / DAY
     const exposurePenalty = age < 1 ? 5 : age < 7 ? 3.5 : age < 14 ? 1.5 : 0
-    const score = affinity * 3.2 + tagScore + sceneScore + 0.4 / (1 + candidate.order / 8) +
+    const score = affinity * 3.2 + tagScore + sceneScore + searchSceneScore + 0.4 / (1 + candidate.order / 8) +
       seededValue(options.seed, `${song.source}:${key}`) * 1.2 -
       exposurePenalty - Math.min(3, negative) * 0.8 - (preferences.negativeTracks.get(key) ?? 0) * 1.5 -
       (preferences.recentKeys.has(key) ? 2.5 : preferences.knownKeys.has(key) ? 1 : 0) -

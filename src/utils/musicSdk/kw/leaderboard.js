@@ -1,5 +1,5 @@
 import { httpFetch } from '../../request'
-import { formatPlayTime, decodeName } from '../../index'
+import { formatPlayTime, decodeName, pickMusicTagMetadata } from '../../index'
 import { formatSinger, wbdCrypto } from './util'
 
 
@@ -142,6 +142,7 @@ export default {
       types = sortQualityArray(types)
 
       return {
+        ...pickMusicTagMetadata(item),
         singer: formatSinger(decodeName(item.artist)),
         name: decodeName(item.name),
         albumName: decodeName(item.album),

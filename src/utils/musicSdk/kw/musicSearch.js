@@ -1,7 +1,7 @@
 // import '../../polyfill/array.find'
 
 import { httpFetch } from '../../request'
-import { formatPlayTime, decodeName } from '../../index'
+import { formatPlayTime, decodeName, pickMusicTagMetadata } from '../../index'
 // import { debug } from '../../utils/env'
 import { formatSinger } from './util'
 
@@ -78,6 +78,7 @@ export default {
       let interval = parseInt(info.DURATION)
 
       result.push({
+        ...pickMusicTagMetadata(info),
         name: decodeName(info.SONGNAME),
         singer: formatSinger(decodeName(info.ARTIST)),
         source: 'kw',

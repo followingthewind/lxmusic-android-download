@@ -1,4 +1,4 @@
-import { sizeFormate, formatPlayTime } from '../../index'
+import { sizeFormate, formatPlayTime, pickMusicTagMetadata } from '../../index'
 import { createHttpFetch } from './utils'
 import { formatSingerName } from '../utils'
 
@@ -65,6 +65,7 @@ export const filterMusicInfoList = (rawList) => {
     const intervalTest = /(\d\d:\d\d)$/.test(item.length)
 
     list.push({
+      ...pickMusicTagMetadata(item),
       singer: formatSingerName(item.artists, 'name'),
       name: item.songName,
       albumName: item.album,
@@ -131,6 +132,7 @@ export const filterMusicInfoListV5 = (rawList) => {
     })
 
     list.push({
+      ...pickMusicTagMetadata(item),
       singer: formatSingerName(item.singerList, 'name'),
       name: item.songName,
       albumName: item.album,

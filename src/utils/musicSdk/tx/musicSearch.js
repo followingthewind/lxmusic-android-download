@@ -1,4 +1,4 @@
-import { formatPlayTime, sizeFormate } from '../../index'
+import { formatPlayTime, sizeFormate, pickMusicTagMetadata } from '../../index'
 import { formatSingerName } from '../utils'
 import { signRequest } from './utils'
 
@@ -105,6 +105,7 @@ export default {
         albumId = item.album.mid
       }
       list.push({
+        ...pickMusicTagMetadata(item),
         singer: formatSingerName(item.singer, 'name'),
         // name: item.name + (item.title_extra ?? ''),
         name: item.title,

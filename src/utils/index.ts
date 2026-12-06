@@ -25,8 +25,38 @@ export function compareVer(currentVer: string, targetVer: string): -1 | 0 | 1 {
 }
 
 
+const musicTagFields = ['tags', 'genre', 'language', 'style', 'mood', 'scene', 'scenes', 'publishTime', 'releaseDate'] as const
+
+/** Keep explicit song metadata only; query text, titles and artist names are not tags. */
+export const pickMusicTagMetadata = (input: unknown): Record<string, unknown> => {
+  if (!input || typeof input !== 'object') return {}
+  const source = input as Record<string, unknown>
+  const nested = source.meta && typeof source.meta === 'object' ? source.meta as Record<string, unknown> : {}
+  const result: Record<string, unknown> = {}
+  for (const field of musicTagFields) {
+    for (const value of [source[field], nested[field]]) {
+      if (typeof value === 'string' && value.trim()) {
+        result[field] = value.trim()
+        break
+      }
+      if (!Array.isArray(value) || field === 'publishTime' || field === 'releaseDate') continue
+      const tags = value.flatMap((item): Array<string | { name: string }> => {
+        if (typeof item === 'string' && item.trim()) return [item.trim()]
+        if (item && typeof item.name === 'string' && item.name.trim()) return [{ name: item.name.trim() }]
+        return []
+      })
+      if (tags.length) {
+        result[field] = tags
+        break
+      }
+    }
+  }
+  return result
+}
+
 export const toNewMusicInfo = (oldMusicInfo: any): LX.Music.MusicInfo => {
   const meta: Record<string, any> = {
+    ...pickMusicTagMetadata(oldMusicInfo),
     songId: oldMusicInfo.songmid, // 歌曲ID，local为文件路径
     albumName: oldMusicInfo.albumName, // 歌曲专辑名称
     picUrl: oldMusicInfo.img, // 歌曲图片链接
@@ -81,6 +111,7 @@ export const toNewMusicInfo = (oldMusicInfo: any): LX.Music.MusicInfo => {
 
 export const toOldMusicInfo = (minfo: LX.Music.MusicInfo): any => {
   const oInfo: Record<string, any> = {
+    ...pickMusicTagMetadata(minfo),
     name: minfo.name,
     singer: minfo.singer,
     source: minfo.source,

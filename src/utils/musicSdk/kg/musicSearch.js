@@ -1,5 +1,5 @@
 import { httpFetch } from '../../request'
-import { decodeName, formatPlayTime, sizeFormate } from '../../index'
+import { decodeName, formatPlayTime, sizeFormate, pickMusicTagMetadata } from '../../index'
 import { formatSingerName } from '../utils'
 
 export default {
@@ -47,6 +47,7 @@ export default {
       }
     }
     return {
+      ...pickMusicTagMetadata(rawData),
       singer: decodeName(formatSingerName(rawData.Singers, 'name')),
       name: decodeName(`${rawData.OriSongName}${rawData.Suffix ? ` ${rawData.Suffix}` : ''}`),
       albumName: decodeName(rawData.AlbumName),

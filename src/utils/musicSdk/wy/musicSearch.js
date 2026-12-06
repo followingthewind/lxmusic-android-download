@@ -1,6 +1,6 @@
 // import { httpFetch } from '../../request'
 // import { weapi } from './utils/crypto'
-import { sizeFormate, formatPlayTime } from '../../index'
+import { sizeFormate, formatPlayTime, pickMusicTagMetadata } from '../../index'
 // import musicDetailApi from './musicDetail'
 import { eapiRequest } from './utils/index'
 
@@ -77,6 +77,7 @@ export default {
       types.reverse()
 
       return {
+        ...pickMusicTagMetadata(item),
         singer: this.getSinger(item.ar),
         name: item.name,
         albumName: item.al.name,

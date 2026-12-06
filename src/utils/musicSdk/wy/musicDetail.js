@@ -1,6 +1,6 @@
 import { httpFetch } from '../../request'
 import { weapi } from './utils/crypto'
-import { formatPlayTime, sizeFormate } from '../../index'
+import { formatPlayTime, sizeFormate, pickMusicTagMetadata } from '../../index'
 // https://github.com/Binaryify/NeteaseCloudMusicApi/blob/master/module/song_detail.js
 
 export default {
@@ -55,6 +55,7 @@ export default {
 
       if (item.pc) {
         list.push({
+          ...pickMusicTagMetadata(item),
           singer: item.pc.ar ?? '',
           name: item.pc.sn ?? '',
           albumName: item.pc.alb ?? '',
@@ -71,6 +72,7 @@ export default {
         })
       } else {
         list.push({
+          ...pickMusicTagMetadata(item),
           singer: this.getSinger(item.ar),
           name: item.name ?? '',
           albumName: item.al?.name,

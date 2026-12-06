@@ -73,11 +73,21 @@ export const createEmptyTagProfile = (): SongTagProfile => ({
   era: null,
 })
 
-const normalizeTag = (tag: string) => tag
-  .toLocaleLowerCase()
-  .trim()
-  .replace(/[._/]/g, ' ')
-  .replace(/\s+/g, ' ')
+const tagAliases: Record<string, string> = {
+  ...Object.fromEntries([STYLE_LABELS, LANGUAGE_LABELS, MOOD_LABELS, SCENE_LABELS].flatMap(labels =>
+    Object.entries(labels).map(([key, label]) => [label.toLowerCase(), key]),
+  )),
+  纯音乐: 'instrumental',
+  轻音乐: 'ambient',
+  健身: 'workout',
+  跑步: 'running',
+  驾驶: 'driving',
+}
+const normalizeTag = (raw: string) => {
+  const tag = raw.toLowerCase().trim()
+  const canonical = Object.prototype.hasOwnProperty.call(tagAliases, tag) ? tagAliases[tag] : tag
+  return canonical.replace(/[-._/(),;:]/g, ' ').replace(/\s+/g, ' ')
+}
 
 const addTag = (target: TagWeights, tag: string, value: number) => {
   const weight = Math.max(0, Math.min(1, value))
@@ -85,7 +95,8 @@ const addTag = (target: TagWeights, tag: string, value: number) => {
   target[tag] = Math.min(1, (target[tag] ?? 0) + weight)
 }
 
-const hasTag = (tag: string, values: string[]) => values.some(value => tag == value || tag.includes(value))
+// Match tag words/phrases, not substrings such as work in workout or car in scary.
+const hasTag = (tag: string, values: string[]) => values.some(value => ` ${tag} `.includes(` ${value} `))
 
 const addStyleTags = (profile: SongTagProfile, rawTag: string, weight: number) => {
   const tag = normalizeTag(rawTag)
@@ -127,7 +138,7 @@ const addMoodAndSceneTags = (profile: SongTagProfile, rawTag: string, weight: nu
     addTag(profile.scenes, 'night', weight * 0.5)
   }
   if (hasTag(tag, ['happy', 'cheerful', 'feel good', 'sunshine', 'upbeat'])) addTag(profile.moods, 'happy', weight)
-  if (hasTag(tag, ['sad', 'melanchol', 'heartbreak', 'bittersweet', 'emotional'])) addTag(profile.moods, 'sad', weight * 0.85)
+  if (hasTag(tag, ['sad', 'melancholy', 'melancholic', 'heartbreak', 'bittersweet', 'emotional'])) addTag(profile.moods, 'sad', weight * 0.85)
   if (hasTag(tag, ['healing', 'soothing', 'warm', 'comfort'])) addTag(profile.moods, 'healing', weight)
   if (hasTag(tag, ['romantic', 'romance', 'love song', 'love'])) addTag(profile.moods, 'romantic', weight * 0.8)
   if (hasTag(tag, ['energetic', 'energy', 'powerful', 'party', 'upbeat'])) addTag(profile.moods, 'energetic', weight)
@@ -159,11 +170,6 @@ export const addRawTags = (profile: SongTagProfile, tags: RawTag[], scale = 1) =
     if (!name) continue
     const countWeight = item.count == null ? 0.65 : Math.min(1, 0.4 + Math.log2(item.count + 1) / 4)
     const weight = Math.max(0.05, Math.min(1, countWeight * scale))
-    for (const [dimension, labels] of Object.entries({ styles: STYLE_LABELS, languages: LANGUAGE_LABELS, moods: MOOD_LABELS })) {
-      for (const [key, label] of Object.entries(labels)) {
-        if (name === label) addTag(profile[dimension as TagDimension], key, weight)
-      }
-    }
     addStyleTags(profile, name, weight)
     addLanguageTags(profile, name, weight)
     addMoodAndSceneTags(profile, name, weight)
@@ -227,9 +233,9 @@ export const getTagLabel = (dimension: TagDimension, tag: string) => {
 export const getSongTagProfile = (musicInfo: LX.Music.MusicInfo): SongTagProfile => {
   const profile = createEmptyTagProfile()
   const meta = musicInfo.meta as unknown as Record<string, unknown>
-  for (const field of ['tags', 'genre', 'language', 'style', 'mood']) {
+  for (const field of ['tags', 'genre', 'language', 'style', 'mood', 'scene', 'scenes']) {
     const raw = meta?.[field]
-    const values = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[,，;；|]/) : []
+    const values = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[,，;；|/]/) : []
     addRawTags(profile, values.flatMap(value => {
       if (typeof value === 'string') return [{ name: value }]
       if (value && typeof value.name === 'string') return [{ name: value.name }]
