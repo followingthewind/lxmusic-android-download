@@ -1,0 +1,47 @@
+{
+  "baseline": "fix20 / fix16+player-favorite-button",
+  "feature": "completed original heart: theme-colored outline when uncollected, solid red when collected",
+  "package": "cn.toside.music.mobile",
+  "versionName": "1.9.4",
+  "versionCode": 81,
+  "bytes": 41817193,
+  "md5": "6ad5dc368b541a7a4e8977e07df89807",
+  "sha256": "63075b20a8862b3f6664ab2577e6e73cd5b9516a7feddb4184f9359fd54fef72",
+  "bundle_sha256": "9ed7c20eac163778383b6c51cb894b83912419fa0c61073cd7d4fcdba5c3c1fc",
+  "font_sha256": "fd8769df983c6f9db4dcc18c2721887b28f8068dcac545d1f7084a497504300e",
+  "certificate_sha256": "0ad811698cb39637afecb792a247ccf20645da7e78a862fa524e85bc1f026076",
+  "abis": [
+    "arm64-v8a",
+    "armeabi-v7a",
+    "x86",
+    "x86_64"
+  ],
+  "verified_inputs": 796,
+  "verified_app_modules": 581,
+  "changed_fix20_inputs": [
+    "android/app/src/main/assets/fonts/icomoon.ttf",
+    "src/resources/fonts/icomoon.ttf",
+    "src/resources/fonts/selection.json",
+    "src/screens/PlayDetail/Horizontal/MoreBtn/MusicAddBtn.tsx",
+    "src/screens/PlayDetail/Vertical/Player/components/MoreBtn/MusicAddBtn.tsx"
+  ],
+  "preserved_fix20_inputs": 791,
+  "native_dex_identical_to_fix20": true,
+  "packaged_font_verified": true,
+  "original_font_glyphs_preserved": 56,
+  "added_font_glyphs": 2,
+  "font_raster_checks": "hollow center / solid center, plus sign absent, identical outer bounds",
+  "both_orientation_dynamic_icon_selection": true,
+  "uncollected_uses_theme_color": true,
+  "collected_uses_solid_red": true,
+  "carwith_included": false,
+  "fix17_repairs_restored": false,
+  "plane_animation_included": false,
+  "checks": {
+    "favorite_behavior_groups": 12,
+    "typescript": "zero errors",
+    "eslint": "zero errors and warnings",
+    "source_drift": false
+  },
+  "physical_device_tested": false
+}

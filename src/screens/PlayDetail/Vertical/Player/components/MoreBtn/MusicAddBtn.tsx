@@ -1,11 +1,13 @@
 import { useRef } from 'react'
 import MusicAddModal, { type MusicAddModalType } from '@/components/MusicAddModal'
 import playerState from '@/store/player/state'
+import useMusicCollect from '../../../../components/useMusicCollect'
 import Btn from './Btn'
 
 
 export default () => {
   const musicAddModalRef = useRef<MusicAddModalType>(null)
+  const { isCollected, handleToggleCollect } = useMusicCollect()
 
   const handleShowMusicAddModal = () => {
     const musicInfo = playerState.playMusicInfo.musicInfo
@@ -19,7 +21,7 @@ export default () => {
 
   return (
     <>
-      <Btn icon="add-music" onPress={handleShowMusicAddModal} />
+      <Btn icon={isCollected ? 'heart-filled' : 'heart-outline'} color={isCollected ? '#e53935' : undefined} onPress={handleToggleCollect} onLongPress={handleShowMusicAddModal} />
       <MusicAddModal ref={musicAddModalRef} />
     </>
   )
