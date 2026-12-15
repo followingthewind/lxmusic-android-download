@@ -17,7 +17,7 @@ export default {
     //   total: page == 1,
     //   offset: limit * (page - 1),
     // })
-    const searchRequest = eapiRequest('/api/search/song/list/page', {
+    const searchRequest = eapiRequest('/api/search/song/page', {
       keyword: str,
       needCorrect: '1',
       channel: 'typing',
@@ -38,21 +38,22 @@ export default {
   handleResult(rawList) {
     // console.log(rawList)
     if (!rawList) return []
-    return rawList.map(item => {
-      item = item.baseInfo.simpleSongData
+    return rawList.flatMap(rawItem => {
+      const item = rawItem?.baseInfo?.simpleSongData ?? rawItem?.baseInfo ?? rawItem?.simpleSongData ?? rawItem
+      if (!item?.id || !item.name) return []
 
       const types = []
       const _types = {}
       let size
 
-      if (item.privilege.maxBrLevel == 'hires') {
+      if (item.privilege?.maxBrLevel == 'hires') {
         size = item.hr ? sizeFormate(item.hr.size) : null
         types.push({ type: 'flac24bit', size })
         _types.flac24bit = {
           size,
         }
       }
-      switch (item.privilege.maxbr) {
+      switch (item.privilege?.maxbr) {
         case 999000:
           size = item.sq ? sizeFormate(item.sq.size) : null
           types.push({ type: 'flac', size })
@@ -78,14 +79,14 @@ export default {
 
       return {
         ...pickMusicTagMetadata(item),
-        singer: this.getSinger(item.ar),
+        singer: this.getSinger(item.ar ?? []),
         name: item.name,
-        albumName: item.al.name,
-        albumId: item.al.id,
+        albumName: item.al?.name ?? '',
+        albumId: item.al?.id ?? '',
         source: 'wy',
         interval: formatPlayTime(item.dt / 1000),
         songmid: item.id,
-        img: item.al.picUrl,
+        img: item.al?.picUrl ?? '',
         lrc: null,
         types,
         _types,

@@ -7,8 +7,6 @@ import { useSettingValue } from '@/store/setting/hook'
 
 
 import CheckBoxItem from '../../components/CheckBoxItem'
-import { updateNowPlayingTitles } from '@/plugins/player/utils'
-import playerState from '@/store/player/state'
 
 export default memo(() => {
   const t = useI18n()
@@ -16,11 +14,6 @@ export default memo(() => {
   const setShowBluetoothFullLyric = async(isShowBluetoothFullLyric: boolean) => {
     if (isShowBluetoothFullLyric) await remoteLyricTip()
     updateSetting({ 'player.isShowBluetoothFullLyric': isShowBluetoothFullLyric })
-    if (isShowBluetoothFullLyric && playerState.musicInfo.lrc) {
-      void updateNowPlayingTitles({
-        lyric: playerState.musicInfo.lrc,
-      })
-    }
   }
 
   return (

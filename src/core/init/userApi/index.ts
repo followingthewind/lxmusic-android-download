@@ -54,7 +54,7 @@ export default async(setting: LX.AppSetting) => {
           if (!target) return
           userApiRequestMap.delete(data.requestKey)
           target.reject(new Error('request timeout'))
-        }, 20_000),
+        }, data.data.action === 'musicUrl' ? 32_000 : 20_000),
       })
       sendAction('request', data)
     }).finally(() => {
@@ -89,7 +89,7 @@ export default async(setting: LX.AppSetting) => {
                   const requestKey = `request__${Math.random().toString().substring(2)}`
                   return {
                     canceleFn() {
-                      // userApiRequestCancel(requestKey)
+                      handleUserApiResponse({ requestKey, status: false, errorMessage: 'music URL canceled', result: null })
                     },
                     promise: sendUserApiRequest({
                       requestKey,

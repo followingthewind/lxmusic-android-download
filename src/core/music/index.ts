@@ -25,20 +25,29 @@ export const getMusicUrl = async({
   isRefresh = false,
   onToggleSource,
   allowToggleSource,
+  isCanceled = () => false,
+  failedUrl,
 }: {
   musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   isRefresh?: boolean
   quality?: LX.Quality
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
   allowToggleSource?: boolean
+  isCanceled?: () => boolean
+  failedUrl?: string
 }): Promise<string> => {
+  if (isCanceled()) throw new Error('music URL canceled')
+  const options = { isRefresh, onToggleSource, allowToggleSource, isCanceled, failedUrl }
+  let url: string
   if ('progress' in musicInfo) {
-    return getDownloadMusicUrl({ musicInfo, isRefresh, onToggleSource, allowToggleSource })
+    url = await getDownloadMusicUrl({ musicInfo, ...options })
   } else if (musicInfo.source == 'local') {
-    return getLocalMusicUrl({ musicInfo, isRefresh, onToggleSource, allowToggleSource })
+    url = await getLocalMusicUrl({ musicInfo, ...options })
   } else {
-    return getOnlineMusicUrl({ musicInfo, isRefresh, quality, onToggleSource, allowToggleSource })
+    url = await getOnlineMusicUrl({ musicInfo, quality, ...options })
   }
+  if (isCanceled()) throw new Error('music URL canceled')
+  return url
 }
 
 export const getPicPath = async({

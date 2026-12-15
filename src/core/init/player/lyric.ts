@@ -2,25 +2,8 @@ import { init as initLyricPlayer, toggleTranslation, toggleRoma, play, pause, st
 import { updateSetting } from '@/core/common'
 import { onDesktopLyricPositionChange, showDesktopLyric, onLyricLinePlay, showRemoteLyric } from '@/core/desktopLyric'
 import playerState from '@/store/player/state'
-import { updateNowPlayingTitles } from '@/plugins/player/utils'
-import { setLastLyric } from '@/core/player/playInfo'
-
-const updateRemoteLyric = async(lrc?: string) => {
-  setLastLyric(lrc)
-  if (lrc == null) {
-    void updateNowPlayingTitles({
-      title: playerState.musicInfo.name,
-      artist: playerState.musicInfo.singer ?? '',
-      album: playerState.musicInfo.album ?? '',
-    })
-  } else {
-    void updateNowPlayingTitles({
-      title: lrc,
-      artist: `${playerState.musicInfo.name}${playerState.musicInfo.singer ? ` - ${playerState.musicInfo.singer}` : ''}`,
-      album: playerState.musicInfo.album ?? '',
-    })
-  }
-}
+import settingState from '@/store/setting/state'
+import { publishRemoteLyric } from '@/core/remoteLyric'
 
 export default async(setting: LX.AppSetting) => {
   await initLyricPlayer()
@@ -35,23 +18,48 @@ export default async(setting: LX.AppSetting) => {
       updateSetting({ 'desktopLyric.enable': false })
     })
   }
-  if (setting['player.isShowBluetoothLyric']) {
-    showRemoteLyric(true).catch(() => {
-      updateSetting({ 'player.isShowBluetoothLyric': false })
+  let settingsRevision = 0
+  let remoteSetup = Promise.resolve()
+  const remoteState: { enabled?: boolean } = {}
+  const refreshRemoteLyrics = async() => {
+    const revision = ++settingsRevision
+    remoteSetup = remoteSetup.then(async() => {
+      if (revision !== settingsRevision) return
+      const current = settingState.setting
+      try {
+        const enabled = current['player.isShowBluetoothLyric'] || current['player.isShowCarWithLyric']
+        // Metadata switches share one lyric clock; reload only when its enabled state changes.
+        if (enabled !== remoteState.enabled) {
+          await showRemoteLyric(enabled)
+          remoteState.enabled = enabled
+        }
+        if (revision !== settingsRevision) return
+        await publishRemoteLyric(playerState.lastLyric)
+      } catch (error) {
+        remoteState.enabled = undefined
+        console.log('remote lyric setup failed', error)
+        if (revision !== settingsRevision) return
+        updateSetting({ 'player.isShowBluetoothLyric': false, 'player.isShowCarWithLyric': false })
+      }
     })
+    return remoteSetup
   }
+  global.state_event.on('configUpdated', keys => {
+    if (keys.some(key => ['player.isShowBluetoothLyric', 'player.isShowBluetoothFullLyric', 'player.isShowCarWithLyric'].includes(key))) {
+      void refreshRemoteLyrics()
+    }
+  })
+  if (setting['player.isShowBluetoothLyric'] || setting['player.isShowCarWithLyric']) await refreshRemoteLyrics()
   onDesktopLyricPositionChange(position => {
     updateSetting({
       'desktopLyric.position.x': position.x,
       'desktopLyric.position.y': position.y,
     })
   })
-  onLyricLinePlay(({ text, extendedLyrics }) => {
-    if (!text && !playerState.isPlay) {
-      void updateRemoteLyric()
-    } else {
-      void updateRemoteLyric(text)
-    }
+  onLyricLinePlay(({ text }) => {
+    const current = settingState.setting
+    if (!current['player.isShowBluetoothLyric'] && !current['player.isShowCarWithLyric']) return
+    void publishRemoteLyric(text || undefined)
   })
 
 

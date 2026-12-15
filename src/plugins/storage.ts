@@ -209,6 +209,15 @@ export const saveDataMultiple = async(datas: Array<[string, any]>) => {
 }
 
 
+// Short URL strings are unchunked. Compare and remove within one queue slot
+// so a late player error cannot delete a newer URL saved by another consumer.
+export const removeMatchingStrings = async(keys: string[], expected: string) => serialize(async() => {
+  const encoded = JSON.stringify(expected)
+  const entries = await AsyncStorage.multiGet(keys)
+  const matches = entries.filter(([, value]) => value === encoded).map(([key]) => key)
+  if (matches.length) await AsyncStorage.multiRemove(matches)
+})
+
 export const removeDataMultiple = async(keys: string[]) => {
   const requested = [...keys]
   return serialize(async() => {

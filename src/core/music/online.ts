@@ -1,6 +1,7 @@
 import {
   saveLyric,
   saveMusicUrl,
+  clearMusicUrlIfMatches,
   getMusicUrl as getStoreMusicUrl,
 } from '@/utils/data'
 import { updateListMusics } from '@/core/list'
@@ -62,28 +63,50 @@ const releaseUrlSlot = () => {
   else activeUrlRequests--
 }
 
-export const getMusicUrl = async({ musicInfo, quality, isRefresh, allowToggleSource = true, onToggleSource = () => {}, isCanceled = () => false }: {
+// A failed native load can still be returned by the script's own URL cache.
+const failedUrls = new Map<string, number>()
+const isFailed = (key: string) => {
+  const until = failedUrls.get(key)
+  if (!until) return false
+  if (until > Date.now()) return true
+  failedUrls.delete(key)
+  return false
+}
+export const getMusicUrl = async({ musicInfo, quality, isRefresh, failedUrl, allowToggleSource = true, onToggleSource = () => {}, isCanceled = () => false }: {
   musicInfo: LX.Music.MusicInfoOnline
   quality?: LX.Quality
+  failedUrl?: string
   isRefresh: boolean
   allowToggleSource?: boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
   // Optional: existing playback callers retain their normal promise contract.
   isCanceled?: () => boolean
 }): Promise<string> => {
-  if (quality == null && !['128k', '192k', '320k'].includes(settingState.setting['player.playQuality'])) {
-    await supplementQuality([musicInfo], musicInfo.source)
+  const apiId = settingState.setting['common.apiSource']
+  const canceled = () => isCanceled() || settingState.setting['common.apiSource'] !== apiId
+  if (canceled()) throw new Error('music URL canceled')
+  const failureKey = (url: string) => JSON.stringify([apiId, url])
+  const isRejected = (url: string) => isFailed(failureKey(url))
+  if (failedUrl) {
+    failedUrls.set(failureKey(failedUrl), Date.now() + 60_000)
+    if (failedUrls.size > 64) failedUrls.delete(failedUrls.keys().next().value!)
+    await clearMusicUrlIfMatches(musicInfo, apiId, failedUrl).catch(() => {})
+    if (canceled()) throw new Error('music URL canceled')
   }
-  const targetQuality = quality ?? getPlayQuality(settingState.setting['player.playQuality'], musicInfo)
-  const cachedUrl = await getStoreMusicUrl(musicInfo, targetQuality)
-  if (isCanceled()) throw new Error('music URL canceled')
-  if (cachedUrl && !isRefresh) return cachedUrl
+  const preferred = quality ?? settingState.setting['player.playQuality']
+  if (quality == null && !['128k', '192k', '320k'].includes(preferred)) {
+    await supplementQuality([musicInfo], musicInfo.source, () => !canceled())
+    if (canceled()) throw new Error('music URL canceled')
+  }
+  const targetQuality = quality ?? getPlayQuality(preferred, musicInfo)
+  const cachedUrl = await getStoreMusicUrl(musicInfo, targetQuality, apiId)
+  if (canceled()) throw new Error('music URL canceled')
+  if (cachedUrl && !isRefresh && !isRejected(cachedUrl)) return cachedUrl
 
-  // Serialize differing source-toggle policies for the same cache key too.
-  const key = JSON.stringify([musicInfo.source, musicInfo.id, targetQuality])
-  const consumer: UrlConsumer = { isCanceled, onToggleSource }
+  const key = JSON.stringify([apiId, musicInfo.source, musicInfo.id, preferred, targetQuality, quality != null])
+  const consumer: UrlConsumer = { isCanceled: canceled, onToggleSource }
   while (true) {
-    if (isCanceled()) throw new Error('music URL canceled')
+    if (canceled()) throw new Error('music URL canceled')
     const previous = urlRequests.get(key)
     if (previous) {
       // An abandoned request must drain before a fresh request can start. Do not
@@ -101,7 +124,7 @@ export const getMusicUrl = async({ musicInfo, quality, isRefresh, allowToggleSou
       previous.consumers.add(consumer)
       try {
         const result = await previous.promise
-        if (isCanceled()) throw new Error('music URL canceled')
+        if (canceled()) throw new Error('music URL canceled')
         return result.url
       } finally { previous.consumers.delete(consumer) }
     }
@@ -113,19 +136,23 @@ export const getMusicUrl = async({ musicInfo, quality, isRefresh, allowToggleSou
     request.promise = (async() => {
       await acquireUrlSlot()
       try {
-        if (![...request.consumers].some(item => !item.isCanceled())) throw new Error('music URL canceled')
+        const isCurrent = () => [...request.consumers].some(item => !item.isCanceled())
+        if (!isCurrent()) throw new Error('music URL canceled')
         const result = await handleGetOnlineMusicUrl({
           musicInfo,
-          quality: targetQuality,
+          quality: preferred,
+          exact: quality != null,
+          isCurrent,
+          isRejected,
           isRefresh,
           allowToggleSource,
           onToggleSource: info => {
             for (const item of request.consumers) if (!item.isCanceled()) item.onToggleSource(info)
           },
         })
-        if ([...request.consumers].some(item => !item.isCanceled())) {
-          if (result.musicInfo.id !== musicInfo.id && !result.isFromCache) await saveMusicUrl(result.musicInfo, result.quality, result.url)
-          if ([...request.consumers].some(item => !item.isCanceled())) await saveMusicUrl(musicInfo, result.quality, result.url)
+        if (isCurrent()) {
+          if (result.musicInfo.id !== musicInfo.id && !result.isFromCache) await saveMusicUrl(result.musicInfo, result.quality, result.url, apiId)
+          if (isCurrent()) await saveMusicUrl(musicInfo, result.quality, result.url, apiId)
         }
         return result
       } finally {
@@ -135,7 +162,7 @@ export const getMusicUrl = async({ musicInfo, quality, isRefresh, allowToggleSou
     })()
     try {
       const result = await request.promise
-      if (isCanceled()) throw new Error('music URL canceled')
+      if (canceled()) throw new Error('music URL canceled')
       return result.url
     } finally { request.consumers.delete(consumer) }
   }

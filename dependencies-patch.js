@@ -36,3 +36,4 @@ for (const patch of patches) {
   console.log('Patched', patch.file)
 }
 console.log('Sound effect dependency patches applied.')
+require('./patches/carwith/dependencies')(__dirname)

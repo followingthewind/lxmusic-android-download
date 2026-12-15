@@ -4,6 +4,7 @@ import { defaultUrl } from '@/config'
 // import { action as playerAction } from '@/store/modules/player'
 import settingState from '@/store/setting/state'
 import playerState from '@/store/player/state'
+import { getCarWithMetadata, getRemoteLyricSnapshot } from './carWith'
 
 
 const list: LX.Player.Track[] = []
@@ -34,8 +35,8 @@ const formatMusicInfo = (musicInfo: LX.Player.PlayMusic) => {
 
 const getCurrentFullLyric = (targetId: string | null) => {
   return (settingState.setting['player.isShowBluetoothFullLyric'] && targetId &&
-      playerState.musicInfo.id == targetId && playerState.musicInfo.lrc)
-    ? playerState.musicInfo.lrc
+      playerState.musicInfo.id == targetId)
+    ? getRemoteLyricSnapshot(targetId)
     : undefined
 }
 
@@ -57,6 +58,7 @@ const buildTracks = (musicInfo: LX.Player.PlayMusic, url?: LX.Player.Track['url'
       userAgent: defaultUserAgent,
       musicId: mInfo.id,
       lyric,
+      ...getCarWithMetadata(mInfo.id, ''),
       // original: { ...musicInfo },
       duration,
     })
@@ -70,6 +72,7 @@ const buildTracks = (musicInfo: LX.Player.PlayMusic, url?: LX.Player.Track['url'
     artwork,
     musicId: mInfo.id,
     lyric,
+    ...getCarWithMetadata(mInfo.id, ''),
     // original: { ...musicInfo },
     duration: 0,
   })
@@ -210,12 +213,16 @@ const updateMetaInfo = async(mInfo: LX.Player.MusicInfo) => {
   //   duration = global.playInfo.duration || 0
   // }
   // console.log('+++++updateMetaInfo+++++', mInfo.name)
-  state.isPlaying = await TrackPlayer.getState() == State.Playing
+  const playInfo = playerState.playMusicInfo
+  const musicId = mInfo.id
+  const isPlaying = await TrackPlayer.getState() == State.Playing
+  if (playInfo !== playerState.playMusicInfo || musicId !== playerState.musicInfo.id) return
+  state.isPlaying = isPlaying
   let artwork = isShowNotificationImage ? mInfo.pic ?? prevArtwork : undefined
   if (mInfo.pic) prevArtwork = mInfo.pic
   let title: string
   let artist: string
-  if (playerState.lastLyric == null) {
+  if (playerState.lastLyric == null || !settingState.setting['player.isShowBluetoothLyric'] || settingState.setting['player.isShowCarWithLyric']) {
     title = mInfo.name ?? 'Unknow'
     artist = mInfo.singer ?? 'Unknow'
   } else {
@@ -228,7 +235,9 @@ const updateMetaInfo = async(mInfo: LX.Player.MusicInfo) => {
     album: mInfo.album ?? undefined,
     artwork,
     duration: state.prevDuration || 0,
-    lyric: getCurrentFullLyric(mInfo.id),
+    lyric: getCurrentFullLyric(mInfo.id) ?? '',
+    musicId: mInfo.id ?? '',
+    ...getCarWithMetadata(mInfo.id),
   }, state.isPlaying)
 }
 

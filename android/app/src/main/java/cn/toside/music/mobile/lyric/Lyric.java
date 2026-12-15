@@ -32,6 +32,7 @@ public class Lyric extends LyricPlayer {
   boolean isSendLyricTextEvent = false;
   boolean isScreenOff = false;
   String lyricText = "";
+  String lyricRevision = "";
   String translationText = "";
   String romaLyricText = "";
 
@@ -135,6 +136,7 @@ public class Lyric extends LyricPlayer {
     if (isSendLyricTextEvent) {
       WritableMap params = Arguments.createMap();
       params.putString("text", lyric);
+      params.putString("revision", lyricRevision);
       params.putArray("extendedLyrics", Arguments.makeNativeArray(extendedLyrics));
       lyricEvent.sendEvent(lyricEvent.LYRIC_Line_PLAY, params);
     }
@@ -157,7 +159,9 @@ public class Lyric extends LyricPlayer {
     if (isSend) {
       if (lyricEvent == null) lyricEvent = new LyricEvent(reactAppContext);
       isRunPlayer = true;
+      setTempPause(false);
     } else {
+      setTempPause(isScreenOff);
       pausePlayer();
     }
   }
@@ -196,7 +200,10 @@ public class Lyric extends LyricPlayer {
     super.setLyric(lyricText, extendedLyrics);
   }
 
-  public void setLyric(String lyric, String translation, String romaLyric) {
+  public void setLyric(String lyric, String translation, String romaLyric, String revision) {
+    // Pause may emit the previous line; keep its old revision until it finishes.
+    super.pause();
+    lyricRevision = revision;
     lyricText = lyric;
     translationText = translation;
     romaLyricText = romaLyric;

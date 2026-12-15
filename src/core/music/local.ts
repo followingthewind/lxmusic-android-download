@@ -1,3 +1,4 @@
+import settingState from '@/store/setting/state'
 
 import { saveLyric, saveMusicUrl } from '@/utils/data'
 import { updateListMusics } from '@/core/list'
@@ -66,12 +67,16 @@ const getOtherSourceByLocal = async<T>(musicInfo: LX.Music.MusicInfoLocal, handl
   throw new Error('source not found')
 }
 
-export const getMusicUrl = async({ musicInfo, isRefresh, allowToggleSource = true, onToggleSource = () => {} }: {
+export const getMusicUrl = async({ musicInfo, isRefresh, isCanceled = () => false, failedUrl, allowToggleSource = true, onToggleSource = () => {} }: {
   musicInfo: LX.Music.MusicInfoLocal
   isRefresh: boolean
+  isCanceled?: () => boolean
+  failedUrl?: string
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
   allowToggleSource?: boolean
 }): Promise<string> => {
+  const apiId = settingState.setting['common.apiSource']
+  const isCurrent = () => !isCanceled() && apiId === settingState.setting['common.apiSource']
   if (!isRefresh) {
     const path = await getLocalFilePath(musicInfo)
     // console.log(path)
@@ -79,19 +84,21 @@ export const getMusicUrl = async({ musicInfo, isRefresh, allowToggleSource = tru
   }
 
   try {
-    return await getOnlineOtherSourceMusicUrlByLocal(musicInfo, isRefresh).then(({ url, quality, isFromCache }) => {
-      if (!isFromCache) void saveMusicUrl(musicInfo, quality, url)
+    return await getOnlineOtherSourceMusicUrlByLocal(musicInfo, isRefresh, apiId).then(({ url, quality, isFromCache }) => {
+      if (!isCurrent() || url === failedUrl) throw new Error('local URL unavailable')
+      if (!isFromCache) void saveMusicUrl(musicInfo, quality, url, apiId)
       return url
     })
   } catch {}
 
+  if (!isCurrent()) throw new Error('music URL canceled')
   if (!allowToggleSource) throw new Error('failed')
 
   onToggleSource()
   return getOtherSourceByLocal(musicInfo, async(otherSource) => {
-    return getOnlineOtherSourceMusicUrl({ musicInfos: [...otherSource], onToggleSource, isRefresh }).then(({ url, quality: targetQuality, musicInfo: targetMusicInfo, isFromCache }) => {
+    return getOnlineOtherSourceMusicUrl({ musicInfos: [...otherSource], onToggleSource, isRefresh, isCurrent, isRejected: url => url === failedUrl }).then(({ url, quality: targetQuality, musicInfo: targetMusicInfo, isFromCache }) => {
       // saveLyric(musicInfo, data.lyricInfo)
-      if (!isFromCache) void saveMusicUrl(targetMusicInfo, targetQuality, url)
+      if (!isFromCache && isCurrent()) void saveMusicUrl(targetMusicInfo, targetQuality, url, apiId)
 
       // TODO: save url ?
       return url

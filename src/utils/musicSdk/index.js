@@ -66,7 +66,16 @@ export const searchMusic = async({ name, singer, source: s, limit = 25 }) => {
   const excludeSource = ['xm']
   for (const source of sources.sources) {
     if (!sources[source.id].musicSearch || source.id == s || excludeSource.includes(source.id)) continue
-    tasks.push(sources[source.id].musicSearch.search(`${musicName} ${singer || ''}`.trim(), 1, limit).catch(_ => null))
+    // Bound each lookup independently so one stalled platform cannot discard matches.
+    tasks.push(new Promise(resolve => {
+      const timer = setTimeout(() => { resolve(null) }, 6000)
+      const finish = result => {
+        clearTimeout(timer)
+        resolve(Array.isArray(result?.list) ? result : null)
+      }
+      Promise.resolve().then(() => sources[source.id].musicSearch.search(`${musicName} ${singer || ''}`.trim(), 1, limit))
+        .then(finish, () => { finish(null) })
+    }))
   }
   return (await Promise.all(tasks)).filter(s => s)
 }

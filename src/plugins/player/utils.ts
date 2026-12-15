@@ -173,6 +173,9 @@ export interface NowPlayingTitles {
   artist?: string
   album?: string
   lyric?: string
+  musicId?: string
+  carWithLyric?: string
+  carWithLyricLine?: string
 }
 export const updateNowPlayingTitles = async(titles: NowPlayingTitles) => {
   // console.log('set playing titles', titles)

@@ -1,4 +1,4 @@
-import { getData, saveData, getAllKeys, removeDataMultiple, saveDataMultiple, removeData, getDataMultiple } from '@/plugins/storage'
+import { getData, saveData, getAllKeys, removeMatchingStrings, removeDataMultiple, saveDataMultiple, removeData, getDataMultiple } from '@/plugins/storage'
 import { DEFAULT_SETTING, LIST_IDS, storageDataPrefix, type NAV_ID_Type } from '@/config/constant'
 import { throttle } from './common'
 // import { gzip, ungzip } from '@/utils/nativeModules/gzip'
@@ -339,17 +339,26 @@ export const removeListMusics = async(ids: string[]): Promise<void> => {
   // delaySaveListScrollPosition(global.lx.listScrollPosition)
 }
 
-export const qualitys = ['128k', '320k', 'flac', 'flac24bit']
-export const hasMusicUrlByMusic = async(musicInfo: LX.Music.MusicInfo) => {
-  return getDataMultiple(qualitys.map(q => `${storageDataPrefix.musicUrl}${musicInfo.id}_${q}`)).then((urls) => {
-    return urls.some(([, url]) => !!url)
-  })
+export const qualitys: LX.Quality[] = ['128k', '192k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master', 'ape', 'wav']
+// Keep the storage prefix for global cleanup. Never read an unscoped legacy URL.
+const songUrlPrefix = (id: string) => `${storageDataPrefix.musicUrl}v2:${JSON.stringify(id)}:`
+const musicUrlKey = (id: string, type: LX.Quality, apiId: string) => `${songUrlPrefix(id)}${JSON.stringify([apiId, type])}`
+const songUrlKeys = async(id: string) => {
+  const prefix = songUrlPrefix(id)
+  const legacy = new Set(qualitys.map(q => `${storageDataPrefix.musicUrl}${id}_${q}`))
+  return (await getAllKeys()).filter(key => key.startsWith(prefix) || legacy.has(key))
 }
+export const hasMusicUrlByMusic = async(musicInfo: LX.Music.MusicInfo) => (await songUrlKeys(musicInfo.id)).length > 0
 export const clearMusicUrlByMusic = async(musicInfo: LX.Music.MusicInfo) => {
-  await removeDataMultiple(qualitys.map(q => `${storageDataPrefix.musicUrl}${musicInfo.id}_${q}`))
+  const keys = await songUrlKeys(musicInfo.id)
+  if (keys.length) await removeDataMultiple(keys)
 }
-export const getMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality) => getData<string>(`${storageDataPrefix.musicUrl}${musicInfo.id}_${type}`).then((url) => url ?? '')
-export const saveMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality, url: string) => saveData(`${storageDataPrefix.musicUrl}${musicInfo.id}_${type}`, url)
+export const getMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality, apiId = '') =>
+  getData<string>(musicUrlKey(musicInfo.id, type, apiId)).then(url => url ?? '')
+export const saveMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality, url: string, apiId = '') =>
+  saveData(musicUrlKey(musicInfo.id, type, apiId), url)
+export const clearMusicUrlIfMatches = async(musicInfo: LX.Music.MusicInfo, apiId: string, url: string) =>
+  removeMatchingStrings(qualitys.map(type => musicUrlKey(musicInfo.id, type, apiId)), url)
 export const clearMusicUrl = async(keys?: string[]) => {
   if (!keys) keys = (await getAllKeys()).filter(key => key.startsWith(storageDataPrefix.musicUrl))
   await removeDataMultiple(keys)

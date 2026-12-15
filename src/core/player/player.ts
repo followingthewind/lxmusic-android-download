@@ -80,6 +80,7 @@ let cancelDelayRetry: (() => void) | null = null
 let playRequestGen = 0
 /** 取链 request generation：setMusicUrl 递增，取链 success/catch/finally 与重试对照 */
 let urlRequestGen = 0
+let lastResource: { song: LX.Player.PlayMusic, url: string, apiId: string } | undefined
 const delayRetry = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, urlGen = 0): Promise<string | null> => {
   // if (cancelDelayRetry) cancelDelayRetry()
   return new Promise<string | null>((resolve, reject) => {
@@ -105,7 +106,8 @@ const delayRetry = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, i
 }
 const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false, isRetryed = false, urlGen = 0): Promise<string | null> => {
   if (urlGen !== urlRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo) return null
-  // this.musicInfo.url = await getMusicPlayUrl(targetSong, type)
+  const isCanceled = () => urlGen !== urlRequestGen || global.lx.isPlayedStop || musicInfo !== playerState.playMusicInfo.musicInfo
+  const failedUrl = isRefresh && lastResource?.song === musicInfo && lastResource.apiId === settingState.setting['common.apiSource'] ? lastResource.url : undefined
   setStatusText(global.i18n.t('player__getting_url'))
   addLoadTimeout()
 
@@ -114,12 +116,16 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
 
   return (toggleMusicInfo ? getMusicUrl({
     musicInfo: toggleMusicInfo,
+    isCanceled,
+    failedUrl,
     isRefresh,
     allowToggleSource: false,
   }) : Promise.reject(new Error('not found'))).catch(async() => {
     if (urlGen !== urlRequestGen || musicInfo !== playerState.playMusicInfo.musicInfo) return null
     return getMusicUrl({
       musicInfo,
+      isCanceled,
+      failedUrl,
       isRefresh,
       onToggleSource(mInfo) {
         if (urlGen !== urlRequestGen || diffCurrentMusicInfo(musicInfo)) return
@@ -138,9 +144,8 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
       diffCurrentMusicInfo(musicInfo) ||
       err.message == requestMsg.cancelRequest) return null
 
-    if (err.message == requestMsg.tooManyRequests) return delayRetry(musicInfo, isRefresh, urlGen)
+    if (err.message == requestMsg.tooManyRequests && !isRetryed) return delayRetry(musicInfo, isRefresh, urlGen)
 
-    if (!isRetryed) return getMusicPlayUrl(musicInfo, isRefresh, true, urlGen)
 
     throw err
   })
@@ -156,6 +161,7 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   void getMusicPlayUrl(musicInfo, isRefresh, false, urlGen).then((url) => {
     if (urlGen !== urlRequestGen) return
     if (!url) return
+    lastResource = { song: musicInfo, url, apiId: settingState.setting['common.apiSource'] }
     setResource(musicInfo, url, playerState.progress.nowPlayTime)
   }).catch((err: any) => {
     if (urlGen !== urlRequestGen) return
@@ -252,6 +258,7 @@ const debouncePlay = debounceBackgroundTimer((musicInfo: LX.Player.PlayMusic, pl
 const handlePlay = async() => {
   const playGen = ++playRequestGen
   ++urlRequestGen
+  lastResource = undefined
   if (cancelDelayRetry) cancelDelayRetry()
   global.lx.gettingUrlId = ''
   clearDelayNextTimeout()
@@ -663,6 +670,7 @@ export const pause = async() => {
  */
 export const stop = async() => {
   ++urlRequestGen
+  lastResource = undefined
   const stopGen = ++playRequestGen
   if (cancelDelayRetry) cancelDelayRetry()
   global.lx.gettingUrlId = ''

@@ -220,6 +220,9 @@ declare global {
        */
       'player.isShowBluetoothFullLyric': boolean
 
+      /** 是否向小米 CarWith 发送完整和逐句歌词 */
+      'player.isShowCarWithLyric': boolean
+
       /**
        * 播放详情页-是否缩放当前播放的歌词行
        */

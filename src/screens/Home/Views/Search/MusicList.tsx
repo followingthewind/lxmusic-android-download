@@ -27,7 +27,7 @@ export default forwardRef<MusicListType, {}>((props, ref) => {
     try {
       const cached = mode !== 'refresh' ? await getCachedList(text, source) : undefined
       if (!isCurrent()) return
-      const list = mode === 'load' && cached ? cached : await search(text, page, source)
+      const list = mode === 'load' && cached ? cached : await search(text, page, source, mode === 'refresh')
       if (!isCurrent()) return
       requestAnimationFrame(() => {
         if (!isCurrent()) return

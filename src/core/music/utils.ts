@@ -28,7 +28,7 @@ export const getOtherSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.
   //   const cachedInfo = await getOtherSourceFromStore(musicInfo.id)
   //   if (cachedInfo.length) return cachedInfo
   // }
-  if (otherSourceCache.has(musicInfo)) return otherSourceCache.get(musicInfo)!
+  if (!isRefresh && otherSourceCache.has(musicInfo)) return otherSourceCache.get(musicInfo)!
   let key: string
   let searchMusicInfo: {
     name: string
@@ -66,7 +66,7 @@ export const getOtherSource = async(musicInfo: LX.Music.MusicInfo | LX.Download.
     findMusic(searchMusicInfo).then((otherSource) => {
       if (otherSourceCache.size > 10) otherSourceCache.clear()
       const source = otherSource.map(toNewMusicInfo) as LX.Music.MusicInfoOnline[]
-      otherSourceCache.set(musicInfo, source)
+      if (source.length && timeout != null) otherSourceCache.set(musicInfo, source)
       resolve(source)
     }).catch(reject).finally(() => {
       if (timeout) BackgroundTimer.clearTimeout(timeout)
@@ -157,7 +157,7 @@ export const getCachedLyricInfo = async(musicInfo: LX.Music.MusicInfo): Promise<
   return null
 }
 
-export const getOnlineOtherSourceMusicUrlByLocal = async(musicInfo: LX.Music.MusicInfoLocal, isRefresh: boolean): Promise<{
+export const getOnlineOtherSourceMusicUrlByLocal = async(musicInfo: LX.Music.MusicInfoLocal, isRefresh: boolean, apiId = settingState.setting['common.apiSource']): Promise<{
   url: string
   quality: LX.Quality
   isFromCache: boolean
@@ -166,7 +166,7 @@ export const getOnlineOtherSourceMusicUrlByLocal = async(musicInfo: LX.Music.Mus
 
   const quality = '128k'
 
-  const cachedUrl = await getStoreMusicUrl(musicInfo, quality)
+  const cachedUrl = await getStoreMusicUrl(musicInfo, quality, apiId)
   if (cachedUrl && !isRefresh) return { url: cachedUrl, quality, isFromCache: true }
 
   let reqPromise
@@ -236,108 +236,146 @@ export const getPlayQuality = (highQuality: LX.Quality, musicInfo: LX.Music.Musi
 export const getBatchDownloadQuality = (
   wanted: LX.Quality,
   musicInfo: LX.Music.MusicInfoOnline,
-  strategy: LX.BatchQualityFallback
+  strategy: LX.BatchQualityFallback,
 ): LX.Quality =>
   pickBatchQuality(wanted, getAvailableQualities(musicInfo), strategy) as LX.Quality
 
-export const getOnlineOtherSourceMusicUrl = async({ musicInfos, quality, onToggleSource, isRefresh, retryedSource = [] }: {
-  musicInfos: LX.Music.MusicInfoOnline[]
+interface ResolveOptions {
   quality?: LX.Quality
-  onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
+  exact?: boolean
+  allowToggleSource?: boolean
   isRefresh: boolean
-  retryedSource?: LX.OnlineSource[]
-}): Promise<{
+  isCurrent?: () => boolean
+  isRejected?: (url: string) => boolean
+  onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
+}
+interface ResolvedUrl {
   url: string
   musicInfo: LX.Music.MusicInfoOnline
   quality: LX.Quality
   isFromCache: boolean
-}> => {
-  if (!await global.lx.apiInitPromise[0]) throw new Error('source init failed')
-
-  let musicInfo: LX.Music.MusicInfoOnline | null = null
-  let itemQuality: LX.Quality | null = null
-  // eslint-disable-next-line no-cond-assign
-  while (musicInfo = (musicInfos.shift()!)) {
-    if (retryedSource.includes(musicInfo.source)) continue
-    retryedSource.push(musicInfo.source)
-    if (!assertApiSupport(musicInfo.source)) continue
-    itemQuality = quality ?? getPlayQuality(settingState.setting['player.playQuality'], musicInfo)
-    if (!musicInfo.meta._qualitys[itemQuality]) continue
-
-    console.log('try toggle to: ', musicInfo.source, musicInfo.name, musicInfo.singer, musicInfo.interval)
-    onToggleSource(musicInfo)
-    break
-  }
-  if (!musicInfo || !itemQuality) throw new Error(global.i18n.t('toggle_source_failed'))
-
-  const cachedUrl = await getStoreMusicUrl(musicInfo, itemQuality)
-  if (cachedUrl && !isRefresh) return { url: cachedUrl, musicInfo, quality: itemQuality, isFromCache: true }
-
-  let reqPromise
-  try {
-    reqPromise = musicSdk[musicInfo.source].getMusicUrl(toOldMusicInfo(musicInfo), itemQuality).promise
-  } catch (err: any) {
-    reqPromise = Promise.reject(err)
-  }
-  // retryedSource.includes(musicInfo.source)
-  // eslint-disable-next-line @typescript-eslint/promise-function-async
-  return reqPromise.then(({ url, type }: { url: string, type: LX.Quality }) => {
-    return { musicInfo, url, quality: type, isFromCache: false }
-    // eslint-disable-next-line @typescript-eslint/promise-function-async
-  }).catch((err: any) => {
-    if (err.message == requestMsg.tooManyRequests) throw err
-    console.log(err)
-    return getOnlineOtherSourceMusicUrl({ musicInfos, quality, onToggleSource, isRefresh, retryedSource })
-  })
+}
+const ensureCurrent = (current: () => boolean) => {
+  if (!current()) throw new Error('music URL canceled')
 }
 
-/**
- * 获取在线音乐URL
- */
-export const handleGetOnlineMusicUrl = async({ musicInfo, quality, onToggleSource, isRefresh, allowToggleSource }: {
-  musicInfo: LX.Music.MusicInfoOnline
-  quality?: LX.Quality
-  isRefresh: boolean
-  allowToggleSource: boolean
-  onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
-}): Promise<{
-  url: string
-  musicInfo: LX.Music.MusicInfoOnline
-  quality: LX.Quality
-  isFromCache: boolean
-}> => {
-  if (!await global.lx.apiInitPromise[0]) throw new Error('source init failed')
-  // console.log(musicInfo.source)
-  const targetQuality = quality ?? getPlayQuality(settingState.setting['player.playQuality'], musicInfo)
+// Downloads pass an explicit quality. Only automatic playback may step down.
+const playbackLevels = (song: LX.Music.MusicInfoOnline, wanted: LX.Quality, exact: boolean, primary: boolean) => {
+  if (!assertApiSupport(song.source)) return []
+  const supported = global.lx.qualityList[song.source]
+  if (exact) return (primary || song.meta._qualitys?.[wanted]) && supported?.includes(wanted) ? [wanted] : []
+  const levels = getAvailableQualities(song)
+  const rank = QUALITY_RANK.indexOf(wanted)
+  const candidates = levels.filter(level => QUALITY_RANK.indexOf(level) >= rank)
+  if (candidates.length) return candidates
+  if (levels.length && primary) return levels.slice(-1)
+  // Some search results omit bitrate metadata entirely.
+  return supported?.includes('128k') && !Object.keys(song.meta._qualitys ?? {}).length ? ['128k' as const] : []
+}
 
-  let reqPromise
-  try {
-    reqPromise = musicSdk[musicInfo.source].getMusicUrl(toOldMusicInfo(musicInfo), targetQuality).promise
-  } catch (err: any) {
-    reqPromise = Promise.reject(err)
-  }
-  return reqPromise.then(({ url, type }: { url: string, type: LX.Quality }) => {
-    return { musicInfo, url, quality: type, isFromCache: false }
-  }).catch(async(err: any) => {
-    console.log(err)
-    if (!allowToggleSource || err.message == requestMsg.tooManyRequests) throw err
-    onToggleSource()
-    // eslint-disable-next-line @typescript-eslint/promise-function-async
-    return getOtherSource(musicInfo).then(otherSource => {
-      // console.log('find otherSource', otherSource.length)
-      if (otherSource.length) {
-        return getOnlineOtherSourceMusicUrl({
-          musicInfos: [...otherSource],
-          onToggleSource,
-          quality,
-          isRefresh,
-          retryedSource: [musicInfo.source],
-        })
+const requestLevel = async(song: LX.Music.MusicInfoOnline, level: LX.Quality, current: () => boolean, deadline: number) => {
+  ensureCurrent(current)
+  const job = musicSdk[song.source].getMusicUrl(toOldMusicInfo(song), level)
+  let timer: number | undefined
+  const interrupted = new Promise<never>((resolve, reject) => {
+    const check = () => {
+      if (!current() || Date.now() >= deadline) {
+        reject(new Error(current() ? 'request timeout' : 'music URL canceled'))
+        try { job.canceleFn?.() } catch {}
+        return
       }
-      throw err
-    })
+      timer = BackgroundTimer.setTimeout(check, 500)
+    }
+    timer = BackgroundTimer.setTimeout(check, 500)
   })
+  try {
+    const result = await Promise.race([job.promise, interrupted]) as { url: string, type: LX.Quality }
+    ensureCurrent(current)
+    return result
+  } finally {
+    if (timer != null) BackgroundTimer.clearTimeout(timer)
+  }
 }
+
+const resolveSources = async(options: ResolveOptions, primary?: LX.Music.MusicInfoOnline, alternatives: LX.Music.MusicInfoOnline[] = [], tried: LX.OnlineSource[] = []): Promise<ResolvedUrl> => {
+  const { isRefresh, isCurrent = () => true, isRejected = () => false, onToggleSource, exact = options.quality != null } = options
+  const apiId = settingState.setting['common.apiSource']
+  const current = () => isCurrent() && settingState.setting['common.apiSource'] === apiId
+  const wanted = options.quality ?? settingState.setting['player.playQuality']
+  const deadline = Date.now() + 70_000
+  ensureCurrent(current)
+  if (!await global.lx.apiInitPromise[0]) throw new Error(global.i18n.t('play_url_service'))
+  ensureCurrent(current)
+  let reason: 'play_url_service' | 'play_url_quality' | 'play_url_invalid' | 'play_url_timeout' = 'play_url_quality'
+  const attempt = async(song: LX.Music.MusicInfoOnline, original: boolean): Promise<ResolvedUrl | undefined> => {
+    ensureCurrent(current)
+    if (tried.includes(song.source)) return
+    tried.push(song.source)
+    const levels = playbackLevels(song, wanted, exact, original)
+    // Leave time for another platform even if the first script tries many levels.
+    const sourceDeadline = Math.min(deadline, Date.now() + 34_000)
+    if (!original && levels.length) onToggleSource(song)
+    for (const level of levels) {
+      ensureCurrent(current)
+      if (Date.now() >= deadline) throw new Error(global.i18n.t('play_url_timeout'))
+      if (Date.now() >= sourceDeadline) {
+        reason = 'play_url_timeout'
+        break
+      }
+      if (!original) {
+        const url = await getStoreMusicUrl(song, level, apiId)
+        ensureCurrent(current)
+        if (!isRefresh && url && !isRejected(url)) return { url, musicInfo: song, quality: level, isFromCache: true }
+      }
+      try {
+        const result = await requestLevel(song, level, current, sourceDeadline)
+        if (!result.url || isRejected(result.url)) {
+          reason = 'play_url_invalid'
+          continue
+        }
+        if (exact && result.type !== level) {
+          reason = 'play_url_quality'
+          continue
+        }
+        return { url: result.url, musicInfo: song, quality: result.type, isFromCache: false }
+      } catch (err: any) {
+        ensureCurrent(current)
+        if (err.message === requestMsg.tooManyRequests || err.message === requestMsg.cancelRequest || err.message === 'music URL canceled') throw err
+        if (/timeout|timed out|超时|逾時/i.test(String(err.message))) {
+          reason = 'play_url_timeout'
+          break
+        }
+        if (reason === 'play_url_quality') reason = 'play_url_service'
+      }
+    }
+  }
+  if (primary) {
+    const result = await attempt(primary, true)
+    if (result) return result
+    ensureCurrent(current)
+    if (Date.now() >= deadline) throw new Error(global.i18n.t('play_url_timeout'))
+    if (options.allowToggleSource === false) throw new Error(global.i18n.t(reason))
+    onToggleSource()
+    try {
+      alternatives = await getOtherSource(primary, isRefresh)
+    } catch (err: any) {
+      ensureCurrent(current)
+      if (/timeout/i.test(String(err.message))) reason = 'play_url_timeout'
+    }
+  }
+  ensureCurrent(current)
+  for (const song of alternatives) {
+    const result = await attempt(song, false)
+    if (result) return result
+  }
+  throw new Error(`${global.i18n.t('play_url_fallback')} · ${global.i18n.t(reason)}`)
+}
+
+export const getOnlineOtherSourceMusicUrl = async(options: ResolveOptions & { musicInfos: LX.Music.MusicInfoOnline[], retryedSource?: LX.OnlineSource[] }) =>
+  resolveSources(options, undefined, options.musicInfos, options.retryedSource)
+
+export const handleGetOnlineMusicUrl = async(options: ResolveOptions & { musicInfo: LX.Music.MusicInfoOnline }) =>
+  resolveSources(options, options.musicInfo)
 
 
 export const getOnlineOtherSourcePicUrl = async({ musicInfos, onToggleSource, isRefresh, retryedSource = [] }: {

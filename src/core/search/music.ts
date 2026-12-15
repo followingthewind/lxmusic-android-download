@@ -16,6 +16,11 @@ export const setListInfo: typeof searchMusicActions.setListInfo = (result, id, p
 const generations = new Map<Source, number>()
 const completed = new Map<Source, string>()
 const pending = new Map<Source, { text: string, promise: Promise<LX.Music.MusicInfoOnline[]> }>()
+const SOURCE_TIMEOUT = 12000
+const withSourceTimeout = async<T>(request: Promise<T>, source: Source): Promise<T> => new Promise<T>((resolve, reject) => {
+  const timer = setTimeout(() => { reject(new Error(`source timeout: ${source}`)) }, SOURCE_TIMEOUT)
+  request.then(value => { clearTimeout(timer); resolve(value) }, error => { clearTimeout(timer); reject(error) })
+})
 
 // 缓存可能已经写入 state，但音质仍在补探测；展示前必须等待当前任务。
 export const getCachedList = async(text: string, source: Source): Promise<LX.Music.MusicInfoOnline[] | undefined> => {
@@ -41,7 +46,7 @@ export const clearListInfo: typeof searchMusicActions.clearListInfo = (source) =
 }
 
 
-const performSearch = async(text: string, page: number, sourceId: Source): Promise<LX.Music.MusicInfoOnline[]> => {
+const performSearch = async(text: string, page: number, sourceId: Source, forceRefresh: boolean): Promise<LX.Music.MusicInfoOnline[]> => {
   const listInfo = searchMusicState.listInfos[sourceId]!
   const generation = (generations.get(sourceId) ?? 0) + 1
   generations.set(sourceId, generation)
@@ -61,10 +66,13 @@ const performSearch = async(text: string, page: number, sourceId: Source): Promi
   if (sourceId == 'all') {
     completed.delete(sourceId)
     listInfo.key = key
+    let failures = 0
     let task = []
     for (const source of searchMusicState.sources) {
       if (source == 'all') continue
-      task.push(((musicSdk[source]?.musicSearch.search(text, page, searchMusicState.listInfos.all.limit) as Promise<SearchResult>) ?? Promise.reject(new Error('source not found: ' + source))).catch((error: any) => {
+      const request = (musicSdk[source]?.musicSearch.search(text, page, searchMusicState.listInfos.all.limit) as Promise<SearchResult>) ?? Promise.reject(new Error('source not found: ' + source))
+      task.push(withSourceTimeout(request, source).catch((error: any) => {
+        failures++
         console.log(error)
         return {
           allPage: 1,
@@ -77,6 +85,7 @@ const performSearch = async(text: string, page: number, sourceId: Source): Promi
     }
     return Promise.all(task).then(async(results: SearchResult[]) => {
       if (!isCurrent()) return []
+      if (failures === task.length) throw new Error('all music sources failed')
       setSearchText(text)
       setSource(sourceId)
       // setListInfo 返回累计列表；仅补探测本页真正加入的实例。
@@ -84,11 +93,11 @@ const performSearch = async(text: string, page: number, sourceId: Source): Promi
       const list = setListInfo(results, page, text)
       await supplementNew(list, previous)
       if (!isCurrent()) return []
-      completed.set(sourceId, key)
+      if (list.length) completed.set(sourceId, key)
       return list
     })
   } else {
-    if (listInfo.key === key && completed.get(sourceId) === key) return listInfo.list
+    if (!forceRefresh && listInfo.key === key && completed.get(sourceId) === key) return listInfo.list
     listInfo.key = key
     completed.delete(sourceId)
     try {
@@ -100,7 +109,7 @@ const performSearch = async(text: string, page: number, sourceId: Source): Promi
       const list = setListInfo(data, page, text)
       await supplementNew(list, previous)
       if (!isCurrent()) return []
-      completed.set(sourceId, key)
+      if (list.length) completed.set(sourceId, key)
       return list
     } catch (err: any) {
       if (!isCurrent()) return []
@@ -111,8 +120,8 @@ const performSearch = async(text: string, page: number, sourceId: Source): Promi
 }
 
 
-export const search = async(text: string, page: number, source: Source): Promise<LX.Music.MusicInfoOnline[]> => {
-  const promise = performSearch(text, page, source)
+export const search = async(text: string, page: number, source: Source, forceRefresh = false): Promise<LX.Music.MusicInfoOnline[]> => {
+  const promise = performSearch(text, page, source, forceRefresh)
   const task = { text, promise }
   pending.set(source, task)
   // 仅删除自己的任务，避免旧请求清理新请求的就绪屏障。

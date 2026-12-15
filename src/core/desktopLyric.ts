@@ -107,7 +107,13 @@ export const showRemoteLyric = async(isSend: boolean) => {
     }
     await setLyric(lrc, tlrc, rlrc)
     if (playerState.isPlay && !global.lx.gettingUrlId) {
+      const musicInfo = playerState.musicInfo
+      const playMusicInfo = playerState.playMusicInfo
       void getPosition().then(position => {
+        const setting = settingState.setting
+        if (musicInfo !== playerState.musicInfo || playMusicInfo !== playerState.playMusicInfo ||
+          !playerState.isPlay || global.lx.gettingUrlId ||
+          (!setting['player.isShowBluetoothLyric'] && !setting['player.isShowCarWithLyric'])) return
         void play(position * 1000)
       })
     }

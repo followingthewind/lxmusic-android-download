@@ -1,6 +1,8 @@
 import { NativeModules, NativeEventEmitter } from 'react-native'
 
 const { LyricModule } = NativeModules
+// Native line events can arrive after a new song/seek/setting reset.
+let lyricRevision = 0
 
 // export const themes = [
 //   { id: 'green', value: '#07c556' },
@@ -124,7 +126,7 @@ export const pause = async(): Promise<void> => {
  * @param romalrc lyric translation
  */
 export const setLyric = async(lyric: string, translation: string, romalrc: string): Promise<void> => {
-  return LyricModule.setLyric(lyric, translation || '', romalrc || '')
+  return LyricModule.setLyric(lyric, translation || '', romalrc || '', String(++lyricRevision))
 }
 
 export const setPlaybackRate = async(rate: number): Promise<void> => {
@@ -233,6 +235,7 @@ export const onLyricLinePlay = (handler: (lineInfo: { text: string, extendedLyri
   // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
   const eventEmitter = new NativeEventEmitter(LyricModule)
   const eventListener = eventEmitter.addListener('lyric-line-play', event => {
+    if (event.revision !== String(lyricRevision)) return
     handler(event as { text: string, extendedLyrics: string[] })
   })
 

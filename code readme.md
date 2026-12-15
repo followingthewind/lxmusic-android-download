@@ -1,6 +1,14 @@
 # LX Music Android Download
 
-基于 [lyswhut/lx-music-mobile](https://github.com/lyswhut/lx-music-mobile) v1.9.4 的定制源码，版本保持 `1.9.4 / versionCode 81`。本次源码对应已交付的 **hq-fix22-classification**，详见 [fix22 源码状态与验证范围](FIX22_SOURCE.md)。
+基于 [lyswhut/lx-music-mobile](https://github.com/lyswhut/lx-music-mobile) v1.9.4 的定制源码，版本保持 `1.9.4 / versionCode 81`。本次源码对应 **hq-fix25-playback**，APK 的 MD5 为 `823dadbee1f58dade8b6836fe7b256fd`。[可提交源码的 SHA-256 清单](doc/source-snapshots/fix25-inputs.sha256.json)包含 765 项，不含安装时生成的依赖文件。
+
+- fix23 默认开启小米 CarWith 车机歌词，保留已保存的关闭选择，修复播放器生命周期相关问题。安装依赖时需要执行 `dependencies-patch.js` 应用原生补丁。
+- fix24 更新网易云音乐搜索接口，修复刷新缓存和聚合搜索等待问题。
+- fix25 按音源隔离播放地址缓存，修正失效地址清理、取址超时和高音质换源时的降级逻辑。
+
+离线测试通过 CarWith 歌词 12 组、搜索 6 组、播放换源 12 组。另有 22 项旧时序测试未通过，界面回归缺少依赖。真机、车机和第三方音源可用性仍待验证。
+
+## [fix22 历史记录](FIX22_SOURCE.md)
 
 保留 fix16 的下载、标签、播放、存储和个性化每日推荐功能；日推使用整列表居中圆圈加载遮罩，缓存命中直接展示，歌曲和音质就绪后立即显示。
 
